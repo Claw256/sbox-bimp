@@ -110,6 +110,9 @@ public sealed class StreamFile
 
 	/// <summary> The resolver client that minted Url (null off YouTube). Media GETs identify as it, and a refusal re-resolves past it - a dead client's fresh urls pass the probe all the same. </summary>
 	public string ClientKey { get; set; }
+
+	/// <summary> Part of a <see cref="StreamPlan.Limited"/> plan: expect the first minute or so, then a refusal. </summary>
+	public bool Limited { get; set; }
 }
 
 /// <summary>
@@ -135,6 +138,12 @@ public sealed class StreamPlan
 
 	/// <summary> The client that minted the plan's urls - an AV1 <see cref="Video"/> can come from another one (see <see cref="StreamFile.ClientKey"/>). </summary>
 	public string ClientKey { get; set; }
+
+	/// <summary>
+	/// Every client that could be reached only serves the start of a file (about the first minute): this is the best of them, played
+	/// because that beats nothing. Its files carry <see cref="StreamFile.Limited"/>, so the refusal that comes says so.
+	/// </summary>
+	public bool Limited { get; set; }
 }
 
 /// <summary>

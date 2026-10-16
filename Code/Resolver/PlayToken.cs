@@ -120,7 +120,7 @@ public static class StreamSessions
 	{
 		Prune();
 
-		if ( sessions.TryGetValue( token, out var e ) && !e.Task.IsFaulted && !e.Task.IsCanceled && !ExpiringSoon( e ) )
+		if ( sessions.TryGetValue( token, out var e ) && !e.Task.IsFaulted && !e.Task.IsCanceled && !ExpiringSoon( e ) && !IsLimited( e ) )
 		{
 			e.LastUsed = 0;
 			return e.Task;
@@ -133,6 +133,9 @@ public static class StreamSessions
 	}
 
 	/// <summary> A finished session whose urls are close to their <c>expire=</c> time: reusing it would hand a backend urls that die within moments. </summary>
+	/// <summary> A session that fell back to a client serving only the first minute (see StreamPlan.Limited): the next play asks again, the main client may be back. </summary>
+	static bool IsLimited( Entry e ) => e.Task.IsCompletedSuccessfully && e.Task.Result.Plan?.Limited == true;
+
 	static bool ExpiringSoon( Entry e )
 		=> e.Task.IsCompletedSuccessfully && e.Created > MinSessionAge
 			&& e.Task.Result.ExpiresAt is { } at && at - DateTimeOffset.UtcNow.ToUnixTimeSeconds() < ReuseExpiryMargin;
@@ -173,6 +176,7 @@ public static class StreamSessions
 		RemoteFile Remote( StreamFile f ) => new( f.Url, f.Size )
 		{
 			ClientKey = f.ClientKey,
+			Limited = f.Limited,
 			Refresh = async ( refused, c ) =>
 			{
 				// the client whose url just died is the suspect (its fresh urls pass probes all the same): pick the

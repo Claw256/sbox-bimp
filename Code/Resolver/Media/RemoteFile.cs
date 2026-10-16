@@ -109,6 +109,9 @@ public sealed class RemoteFile
 	/// <summary> The resolver client that minted <see cref="Url"/> (null off YouTube) - carried into the <see cref="FetchException"/> of a refusal. </summary>
 	public string ClientKey { get; set; }
 
+	/// <summary> The file belongs to a <see cref="StreamPlan.Limited"/> plan (see <see cref="StreamFile.Limited"/>). </summary>
+	public bool Limited { get; set; }
+
 	/// <summary>
 	/// Bytes downloaded from the current url, probes included (YouTube stops serving some urls after so many - see
 	/// WebmSegmenter). Lives with this file, so it carries across the segmenters and reloads that share a cached session,
@@ -376,7 +379,7 @@ public sealed class RemoteFile
 				// null (the format is gone from the fresh resolve) or the same url again: retrying it is pointless -
 				// fail so the segmenter records the refusal and the session gets re-resolved from another client
 				if ( string.IsNullOrEmpty( fresh ) || fresh == Url )
-					throw new FetchException( $"the server returned {status}", status ) { ClientKey = ClientKey };
+					throw Refusal( status );
 
 				Log.Info( $"[bimp] url refused ({status}), carrying on with a fresh one" );
 				ReplaceUrl( fresh );
@@ -389,9 +392,13 @@ public sealed class RemoteFile
 				continue;
 			}
 
-			throw new FetchException( $"the server returned {status}", status ) { ClientKey = ClientKey };
+			throw Refusal( status );
 		}
 	}
+
+	/// <summary> The exception for an error status - for a file of a limited plan, a refusal is the expected end of what YouTube serves, so it says that. </summary>
+	FetchException Refusal( int status )
+		=> new( Limited && status is 403 or 410 ? "YouTube only served the first minute of this video" : $"the server returned {status}", status ) { ClientKey = ClientKey };
 
 	bool CanRefresh => Refresh is not null && refreshes < MaxRefreshes && sinceRefresh >= RefreshCooldown;
 

@@ -63,6 +63,9 @@ public sealed class MediaBackend : IDisposable
 	string error;
 	public string Error { get => error ?? live?.Error ?? segments?.Error; private set => error = value; }
 
+	/// <summary> Something to tell the player once, that isn't a failure: the stream plays, but not all of it (see StreamPlan.Limited). </summary>
+	public string Warning { get; private set; }
+
 	/// <summary> A segment build was refused (403/410) even after the url was refreshed - only a fresh session, from another client, helps. </summary>
 	public bool Refused => segmenter?.Refused ?? false;
 
@@ -371,6 +374,7 @@ public sealed class MediaBackend : IDisposable
 	{
 		var plan = session.Plan;
 		sessionClient = plan.ClientKey;
+		if ( plan.Limited ) Warning = "YouTube is only serving the first minute of this video right now";
 
 		if ( plan.Kind == StreamKind.Direct )
 		{

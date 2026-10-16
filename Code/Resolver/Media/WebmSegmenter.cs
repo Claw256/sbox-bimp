@@ -454,14 +454,26 @@ public sealed class WebmSegmenter : ISegmentFeed, IDisposable
 		else download.ContinueWith( t => { if ( t.IsCompletedSuccessfully ) t.Result.Dispose(); else _ = t.Exception; } );
 	}
 
+	/// <summary> How much audio a limited client's file is read for (it serves ~61-80 s, measured 2026-10-16). </summary>
+	const double LimitedAudioSeconds = 50;
+
 	async Task<MediaSegment> BuildAudioOnly()
 	{
 		var ct = cts.Token;
 		var (_, first, _, _) = ranges[0];
 		var start = audio.ClusterStart( first );
 
+		// a client that only serves the first minute or so (see StreamPlan.Limited) refuses a read that runs past it, so the whole
+		// rest of the file would give nothing: take the start, inside what it serves
+		var end = audio.SegmentEnd;
+		if ( audio.File.Limited )
+		{
+			var cut = audio.FirstIndexFrom( audio.Cues[first].Time + audio.TimeOf( LimitedAudioSeconds ) );
+			if ( cut < audio.Cues.Count ) end = Math.Min( end, audio.ClusterStart( cut ) );
+		}
+
 		// a pooled buffer, given back when the file is written (or the build fails) - only data.Length bytes are the audio
-		using var data = await audio.File.ReadPooledAsync( start, audio.SegmentEnd, ct );
+		using var data = await audio.File.ReadPooledAsync( start, end, ct );
 
 		var track = audio.TrackNumber;
 		var path = $"{directory}/audio.webm";

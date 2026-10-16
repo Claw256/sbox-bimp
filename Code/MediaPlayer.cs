@@ -961,6 +961,14 @@ public sealed class MediaPlayer : Component
 
 		Backend.SyncedTime = Paused || IsLive ? null : CurrentTime;
 		Backend.Present();
+
+		// not a failure, but not all of it either (a limited YouTube stream) - say so once
+		if ( Backend.Warning is not null && notifiedWarning != Backend )
+		{
+			notifiedWarning = Backend;
+			ShowNotice( Backend.Warning );
+		}
+
 		var volume = Volume * MediaSettings.EffectiveVolume;
 		if ( FlatWithDistance ) volume *= DistanceFade( Sound.Listener.Position );
 		Backend.SetAudio( SoundPositionFor( Sound.Listener.Position ), EffectiveSpatial, volume, ScaledAudioDistance );
@@ -1020,6 +1028,7 @@ public sealed class MediaPlayer : Component
 	bool lastAppliedPaused;
 	int appliedSeekId;
 	MediaBackend notifiedError;
+	MediaBackend notifiedWarning;
 
 	/// <summary>
 	/// Where this client's playback actually is, if it's loaded and roughly in sync (null otherwise).

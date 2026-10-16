@@ -228,7 +228,7 @@ public sealed class YouTubeExtractor : IExtractor, IPlaylistExtractor, ICaptionE
 
 		// 4K above 30 fps is more than the engine's VP9 decoder keeps up with: play the AV1 copy if there's one, for as
 		// long as YouTube serves it (~88 MB), then carry on with VP9 1440p60 (see WebmSegmenter)
-		if ( MediaSettings.PreferAv1 && plan.Kind == StreamKind.Merge
+		if ( MediaSettings.PreferAv1 && plan.Kind == StreamKind.Merge && !plan.Limited
 			&& formats.FirstOrDefault( f => f.Id == plan.Video.FormatId ) is { } vp9 && FormatSelector.TooHeavyForVp9( vp9 ) )
 		{
 			var lower = FormatSelector.SwitchLike( formats, vp9 );
@@ -250,7 +250,11 @@ public sealed class YouTubeExtractor : IExtractor, IPlaylistExtractor, ICaptionE
 		// The AV1 video can come from another client, and set its own key above.
 		plan.ClientKey = client.Key;
 		foreach ( var f in new[] { plan.Video, plan.FallbackVideo, plan.SwitchVideo, plan.Audio } )
-			if ( f is not null && f.ClientKey is null ) f.ClientKey = client.Key;
+		{
+			if ( f is null ) continue;
+			if ( f.ClientKey is null ) f.ClientKey = client.Key;
+			if ( plan.Limited ) f.Limited = true;
+		}
 
 		return plan;
 	}
@@ -355,12 +359,16 @@ public sealed class YouTubeExtractor : IExtractor, IPlaylistExtractor, ICaptionE
 
 		(JsonNode player, StreamPlan plan, InnerTubeClient client)? withoutDub = null;
 
-		// a bot check is often tied to a stale visitor id: retry the whole chain once with a fresh one
+		// the best client that answers the start of its files but not the rest (see ProbeFailure): played if nothing better turns up
+		(JsonNode player, StreamPlan plan, InnerTubeClient client)? limited = null;
+
+		// a bot check is often tied to a stale visitor id, and a chain where no client gave an answer at all (a request that
+		// failed, a refused stream) may only have met a bad moment: retry the whole chain once with a fresh one
 		for ( var attempt = 0; attempt < 2; attempt++ )
 		{
 			if ( attempt > 0 )
 			{
-				Log.Trace( $"[bimp] youtube {id}: bot check, retrying with a fresh visitor id" );
+				Log.Info( $"[bimp] youtube {id}: no client gave a usable stream, retrying the chain with a fresh visitor id" );
 				VisitorData.Invalidate();
 				visitor = await VisitorData.GetAsync();
 				bestReason = null;
@@ -378,6 +386,7 @@ public sealed class YouTubeExtractor : IExtractor, IPlaylistExtractor, ICaptionE
 				}
 				catch ( Exception e ) when ( e is not OperationCanceledException )
 				{
+					Log.Info( $"[bimp] youtube {id}: {client.Key}: {e.Message}" );
 					Note( $"YouTube request failed: {e.Message}", 0 );
 					continue;
 				}
@@ -386,7 +395,7 @@ public sealed class YouTubeExtractor : IExtractor, IPlaylistExtractor, ICaptionE
 				if ( status != "OK" )
 				{
 					var reason = player?["playabilityStatus"]?["reason"].Str() ?? status ?? "unknown error";
-					Log.Trace( $"[bimp] youtube {client.Key}: {status} {reason}" );
+					Log.Info( $"[bimp] youtube {id}: {client.Key}: {status} - {reason}" );
 					Note( reason, 3 );
 					continue;
 				}
@@ -402,6 +411,7 @@ public sealed class YouTubeExtractor : IExtractor, IPlaylistExtractor, ICaptionE
 				var formats = ParseFormats( player );
 				if ( formats.Count == 0 )
 				{
+					Log.Info( $"[bimp] youtube {id}: {client.Key}: no playable formats" );
 					Note( "YouTube didn't return any playable formats.", 1 );
 					continue;
 				}
@@ -415,6 +425,7 @@ public sealed class YouTubeExtractor : IExtractor, IPlaylistExtractor, ICaptionE
 				}
 				catch ( ResolveException e )
 				{
+					Log.Info( $"[bimp] youtube {id}: {client.Key}: {e.Message}" );
 					Note( e.Message, 2 );
 					continue;
 				}
@@ -426,16 +437,29 @@ public sealed class YouTubeExtractor : IExtractor, IPlaylistExtractor, ICaptionE
 					.Where( f => !string.IsNullOrEmpty( f.Item1 ) ).DistinctBy( f => f.Item1 ).ToList();
 				if ( probes.Count == 0 ) probes.Add( (null, 0L) );
 				var allowed = true;
+				string why = null;
+				var startServed = false;
 				foreach ( var (u, size) in probes )
 				{
 					// one at a time (Task.WhenAll<T> isn't on the sandbox whitelist), and a refused url ends it early
-					if ( await CanReadDeep( u, size, seconds, ct ) ) continue;
+					(why, startServed) = await ProbeFailure( u, size, seconds, ct );
+					if ( why is null ) continue;
 					allowed = false;
 					break;
 				}
 				if ( !allowed )
 				{
-					Log.Info( $"[bimp] youtube {id}: {client.Key}'s urls are refused or only serve the start of the file, trying the next client" );
+					// a client that serves the start of its files is the fallback when no client serves the whole: the other files must
+					// at least serve their start too
+					if ( startServed && limited is null )
+					{
+						var startsOk = true;
+						foreach ( var (u, _) in probes )
+							if ( !await CanDownload( u, ct, Media.WebmSource.ProbeBytes ) ) { startsOk = false; break; }
+						if ( startsOk ) limited = (player, plan, client);
+					}
+
+					Log.Info( $"[bimp] youtube {id}: {client.Key}: {why}, trying the next client" );
 					Note( "YouTube refused the stream.", 1 );
 					continue;
 				}
@@ -454,7 +478,17 @@ public sealed class YouTubeExtractor : IExtractor, IPlaylistExtractor, ICaptionE
 			// nobody has the dub: the original audio it is
 			if ( withoutDub is { } original ) return original;
 
-			if ( bestReason is null || !bestReason.Contains( "not a bot", StringComparison.OrdinalIgnoreCase ) ) break;
+			// a bot check, or no client that gave an answer (rank 1 and below: failed requests, refused streams) - once more, fresh
+			var noAnswer = bestRank <= 1;
+			if ( bestReason is null || !(noAnswer || bestReason.Contains( "not a bot", StringComparison.OrdinalIgnoreCase)) ) break;
+		}
+
+		// only clients that serve the start of their files: the first minute is better than an error, and says so when it ends
+		if ( limited is { } l )
+		{
+			Log.Info( $"[bimp] youtube {id}: no client serves the whole file - playing {l.client.Key}, which only serves the first minute" );
+			l.plan.Limited = true;
+			return l;
 		}
 
 		throw new ResolveException( FriendlyReason( bestReason ) );
@@ -631,29 +665,35 @@ public sealed class YouTubeExtractor : IExtractor, IPlaylistExtractor, ICaptionE
 	const double DeepProbeSeconds = 120;
 	const int DeepProbeBytes = 16 * 1024;
 
-	static async Task<bool> CanReadDeep( string url, long size, long seconds, CancellationToken ct )
+	/// <summary>
+	/// Why a file can't be played whole: null if it can. <c>startServed</c> says its first bytes did download - the file is
+	/// merely limited (see <see cref="DeepProbeSeconds"/>), the kind a plan can still fall back to - rather than refused outright.
+	/// </summary>
+	static async Task<(string why, bool startServed)> ProbeFailure( string url, long size, long seconds, CancellationToken ct )
 	{
-		if ( !await CanDownload( url, ct, Media.WebmSource.ProbeBytes ) ) return false;
+		var head = await ProbeStatus( url, 0, Media.WebmSource.ProbeBytes, ct );
+		if ( head is not (200 or 206) ) return (head == 0 ? "no answer to the first read" : $"HTTP {head} on the first read", false);
 
 		// the size is unknown (0) for a direct url, and so is the length of a live stream
-		if ( size <= 0 || seconds <= 0 ) return true;
-		if ( seconds < 100 ) return true;
+		if ( size <= 0 || seconds < 100 ) return (null, true);
 
 		// the byte offset of that position, on average (the bitrate varies, the limit is nowhere near that exact)
 		var at = (long)(size * Math.Min( DeepProbeSeconds, seconds - 5 ) / seconds);
 		at = Math.Min( at, size - DeepProbeBytes );
-		if ( at < 0 ) return true;
+		if ( at < 0 ) return (null, true);
+		var position = (long)(at * (double)seconds / size);
 
 		// a refusal is final; a transient failure (a dropped connection, 429, 5xx) gets one more try, so a good client
 		// isn't dropped for a blip
+		var status = 0;
 		for ( var attempt = 0; attempt < 2; attempt++ )
 		{
-			var status = await ProbeStatus( url, at, DeepProbeBytes, ct );
-			if ( status is 200 or 206 ) return true;
-			if ( status is 403 or 410 ) return false;
+			status = await ProbeStatus( url, at, DeepProbeBytes, ct );
+			if ( status is 200 or 206 ) return (null, true);
+			if ( status is 403 or 410 ) return ($"HTTP {status} at {position}s - it only serves the start of the file", true);
 			if ( attempt == 0 ) await GameTask.Delay( 400, ct );
 		}
-		return false;
+		return (status == 0 ? $"no answer at {position}s" : $"HTTP {status} at {position}s", true);
 	}
 
 	static async Task<JsonNode> PostPlayer( InnerTubeClient client, string videoId, string visitor, CancellationToken ct )
