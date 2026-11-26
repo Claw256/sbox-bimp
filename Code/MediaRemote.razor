@@ -311,6 +311,12 @@
 		GameObject.Destroy();
 	}
 
+	protected override void OnEnabled()
+	{
+		base.OnEnabled();
+		EmbeddedStyles.EnsureLoaded( Panel, "mediaremote.razor.scss", EmbeddedStyles.MediaRemote, "bimp:mediaremote" );
+	}
+
 	protected override void OnTreeFirstBuilt()
 	{
 		base.OnTreeFirstBuilt();

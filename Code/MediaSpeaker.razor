@@ -158,12 +158,18 @@
 		}
 	}
 
+	protected override void OnEnabled()
+	{
+		base.OnEnabled();
+		EmbeddedStyles.EnsureLoaded( Panel, "mediaspeaker.razor.scss", EmbeddedStyles.MediaSpeaker, "bimp:mediaspeaker" );
+	}
+
 	protected override void OnUpdate()
 	{
 		if ( FitToPanel ) PanelFit.Apply( this, DesignSize );
 		if ( Scene.IsEditor ) return;
 
-		Player ??= GetComponentInParent<MediaPlayer>();
+		if ( !Player.IsValid() ) Player = GetComponentInParent<MediaPlayer>();
 
 		EnsureWorldInput();
 		UpdateLook();

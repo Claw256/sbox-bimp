@@ -66,6 +66,11 @@
 			<div class="loading"><i>hourglass_top</i> Loading...</div>
 		}
 
+		@if ( Player.Backend?.Error is not null )
+		{
+			<div class="loading"><i>error</i> @Player.Backend.Error</div>
+		}
+
 		@if ( FlashIcon is not null )
 		{
 			<div class="flash">
@@ -295,10 +300,16 @@
 		}
 	}
 
+	protected override void OnEnabled()
+	{
+		base.OnEnabled();
+		EmbeddedStyles.EnsureLoaded( Panel, "mediascreen.razor.scss", EmbeddedStyles.MediaScreen, "bimp:mediascreen" );
+	}
+
 	protected override void OnStart()
 	{
 		base.OnStart();
-		Player ??= GetComponentInParent<MediaPlayer>();
+		if ( !Player.IsValid() ) Player = GetComponentInParent<MediaPlayer>();
 	}
 
 	protected override void OnUpdate()
@@ -309,7 +320,7 @@
 		// In the editor we only keep the layout fitted, so the scene view shows the real result
 		if ( Scene.IsEditor ) return;
 
-		Player ??= GetComponentInParent<MediaPlayer>();
+		if ( !Player.IsValid() ) Player = GetComponentInParent<MediaPlayer>();
 
 		if ( Player?.Title != lastTitle )
 		{
@@ -737,7 +748,7 @@
 			HashCode.Combine( Player.PlayId, Player.HasMedia, Player.Title, Player.Paused, Player.Status, Player.LocalNotice, Player.Queue.Count ),
 			HashCode.Combine( (int)Player.CurrentTime, Player.MediaDuration, Player.Backend?.Loaded, Player.Backend?.HasVideo, Player.CanLocalControl, RootClass, Player.AudioOnly ),
 			HashCode.Combine( FlashIcon, flashId, AimedControl, UseAction, CaptionText, Player.Loop, Player.AutoPlayNext ),
-			HashCode.Combine( Player.HasPrevious, Player.IsTransitioning, Player.HasDisplayVideo )
+			HashCode.Combine( Player.HasPrevious, Player.IsTransitioning, Player.HasDisplayVideo, Player.Backend?.Error )
 		);
 	}
 }
