@@ -74,8 +74,8 @@ public sealed class MediaBackend : IDisposable
 			child.Spatializing = 1.0f;
 			child.DistanceAttenuation = 1.0f;
 			child.Occlusion = 1.0f;
-			child.Reverb = 1.0f;
-			child.AirAbsorption = 1.0f;
+			child.Reverb = 0.15f;
+			child.AirAbsorption = 0.20f;
 			cachedAudioMixer = child;
 		}
 		catch
@@ -103,8 +103,8 @@ public sealed class MediaBackend : IDisposable
 			child.Spatializing = 1.0f;
 			child.DistanceAttenuation = 1.0f;
 			child.Occlusion = 1.0f;
-			child.Reverb = 1.0f;
-			child.AirAbsorption = 1.0f;
+			child.Reverb = 0.15f;
+			child.AirAbsorption = 0.20f;
 			return child;
 		}
 		catch

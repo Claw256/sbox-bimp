@@ -1009,20 +1009,22 @@ public sealed class MediaPlayer : Component
 		}
 
 		var ended = false;
+		var hasLocalBackend = Backend is not null && backendKey == CurrentKey && Backend.Loaded && Backend.Error is null;
 
-		// Known duration - use the clock, works on dedicated servers too
-		if ( MediaDuration > 0 )
+		if ( hasLocalBackend )
 		{
+			// Trust the host's local decoder to finish so tracks aren't cut off early by load-latency lag
+			ended = Backend.Finished;
+			if ( !ended && MediaDuration > 0 && elapsed >= MediaDuration + 3.0 )
+				ended = true;
+		}
+		else if ( MediaDuration > 0 )
+		{
+			// Dedicated server or failed/unloaded host backend - fall back to the synced clock
 			var endGrace = hasNext ? 0.0 : 1.0;
 			if ( elapsed >= MediaDuration + endGrace )
 				ended = true;
-			else if ( hasNext && Backend is not null && backendKey == CurrentKey && Backend.Finished )
-				ended = true;
 		}
-
-		// Unknown duration - trust our own playback, if we have one
-		if ( MediaDuration <= 0 && Backend is not null && Backend.Finished && backendKey == CurrentKey )
-			ended = true;
 
 		if ( !ended ) return;
 
@@ -1130,7 +1132,8 @@ public sealed class MediaPlayer : Component
 			return;
 		}
 
-		var remaining = MediaDuration - CurrentTime;
+		var effectiveDuration = !SeekByReload && Backend.Duration > 0 ? Backend.Duration : MediaDuration;
+		var remaining = backendKey == CurrentKey ? effectiveDuration - Backend.Time : MediaDuration - CurrentTime;
 		if ( remaining > 18.0f )
 		{
 			DisposeNextBackend();
@@ -1164,8 +1167,9 @@ public sealed class MediaPlayer : Component
 				: MediaBackend.Create( nextUrl, nextAudioOnly, 0, standby: true );
 		}
 
-		// Stage 2 preload: begin silent pre-roll just before track end so frame 0 and audio are ready with zero gap
-		var preRollLead = nextAudioOnly ? 0.35f : Math.Clamp( MathF.Max( 0.50f, Backend.EstimatedStartLatency + 0.15f ), 0.50f, 1.5f );
+		// Stage 2 preload: begin silent pre-roll ~50ms before track end (matching SegmentPlayer.clockLead)
+		// so the next player's clock aligns with the boundary without skipping the opening of the track
+		const float preRollLead = 0.05f;
 		if ( remaining <= preRollLead && !nextBackend.IsPreRolling )
 			nextBackend.BeginPreRoll();
 
@@ -1309,7 +1313,11 @@ public sealed class MediaPlayer : Component
 			var t = ((dist - SpatialBlendStart) / SpatialBlendSpan).Clamp( 0.0f, 1.0f );
 			var smoothBlend = t * t * (3.0f - 2.0f * t);
 			if ( mixer is not null && ownsPlayerMixer )
+			{
 				mixer.Spatializing = smoothBlend;
+				mixer.Reverb = smoothBlend * 0.15f;
+				mixer.AirAbsorption = smoothBlend * 0.20f;
+			}
 
 			volume *= MathX.Lerp( 1.0f, SpatialVolumeBoost, smoothBlend );
 			distance *= SpatialDistanceScale;
@@ -1317,7 +1325,11 @@ public sealed class MediaPlayer : Component
 		else
 		{
 			if ( mixer is not null && ownsPlayerMixer )
+			{
 				mixer.Spatializing = 0.0f;
+				mixer.Reverb = 0.0f;
+				mixer.AirAbsorption = 0.0f;
+			}
 
 			if ( FlatWithDistance )
 				volume *= DistanceFade( listenerPos );
@@ -1329,7 +1341,7 @@ public sealed class MediaPlayer : Component
 			fadingBackend.SetAudio( soundPos, spatial, 0, distance, mixer );
 			fadingBackend.Present();
 			fadingTimer -= Time.Delta;
-			if ( fadingTimer <= 0 )
+			if ( fadingTimer <= 0 && (AudioOnly || Backend?.HasVideo == true || fadingTimer <= -1.0f) )
 				DisposeFadingBackend();
 		}
 
