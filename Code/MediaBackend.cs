@@ -1,6 +1,7 @@
 using System;
 using Bimp.Resolver;
 using Bimp.Resolver.Media;
+using Sandbox.Audio;
 
 namespace Bimp;
 
@@ -29,7 +30,51 @@ public sealed class MediaBackend : IDisposable
 	string sessionClient;
 	bool audioOnly;
 	float startTime;
+	bool standby;
 	bool disposed;
+
+	MediaSegment pendingAudioSegment;
+	string pendingLocalPath;
+	bool pendingLocalAudio;
+
+	static Mixer cachedMasterMixer;
+	static Mixer cachedAudioMixer;
+
+	/// <summary>
+	/// Child mixer under s&amp;box's "Music" mixer with full 3D spatialization &amp; occlusion,
+	/// so BIMP obeys the Music volume slider while keeping 3D binaural panning and wall occlusion.
+	/// </summary>
+	internal static Mixer GetAudioMixer()
+	{
+		var master = Mixer.Master;
+		if ( master is null ) return null;
+		if ( cachedMasterMixer == master && cachedAudioMixer is not null ) return cachedAudioMixer;
+
+		cachedMasterMixer = master;
+		cachedAudioMixer = Mixer.FindMixerByName( "BimpMusic" );
+		if ( cachedAudioMixer is not null ) return cachedAudioMixer;
+
+		var music = Mixer.FindMixerByName( "Music" );
+		if ( music is null ) return null;
+
+		try
+		{
+			var child = music.AddChild();
+			child.Name = "BimpMusic";
+			child.Spatializing = 1.0f;
+			child.DistanceAttenuation = 1.0f;
+			child.Occlusion = 1.0f;
+			child.Reverb = 1.0f;
+			child.AirAbsorption = 1.0f;
+			cachedAudioMixer = child;
+		}
+		catch
+		{
+			cachedAudioMixer = music;
+		}
+
+		return cachedAudioMixer;
+	}
 
 	/// <summary>
 	/// Merged media: how long from starting the segmenter to its first segment being ready (download + write),
@@ -182,13 +227,15 @@ public sealed class MediaBackend : IDisposable
 	/// <summary>
 	/// Start playing <paramref name="url"/>. Never throws, check <see cref="Error"/>.
 	/// </summary>
-	public static MediaBackend Create( string url, bool audioOnly, float timeOffset )
+	public static MediaBackend Create( string url, bool audioOnly, float timeOffset, bool standby = false )
 	{
 		var b = new MediaBackend
 		{
 			Url = url,
 			TimeOffset = timeOffset,
 			SinceCreated = 0,
+			audioOnly = audioOnly,
+			standby = standby,
 		};
 
 		b.StartUrl( url, audioOnly );
@@ -199,7 +246,7 @@ public sealed class MediaBackend : IDisposable
 	/// Resolve a play token on this client and start playing it at <paramref name="startTime"/> (media seconds).
 	/// Never throws, check <see cref="Error"/>.
 	/// </summary>
-	public static MediaBackend CreateNative( string token, bool audioOnly, float startTime )
+	public static MediaBackend CreateNative( string token, bool audioOnly, float startTime, bool standby = false )
 	{
 		var b = new MediaBackend
 		{
@@ -208,10 +255,60 @@ public sealed class MediaBackend : IDisposable
 			token = token,
 			audioOnly = audioOnly,
 			startTime = startTime,
+			standby = standby,
 		};
 
 		b.preparing = StreamSessions.GetAsync( token );
 		return b;
+	}
+
+	/// <summary>
+	/// Promote a standby (preloaded) backend into active playback.
+	/// </summary>
+	public void Activate()
+	{
+		if ( !standby || disposed ) return;
+
+		standby = false;
+		SinceCreated = 0;
+		requestedPaused = null;
+
+		if ( segments is not null )
+			segments.Standby = false;
+
+		if ( pendingAudioSegment is { } audioSeg )
+		{
+			pendingAudioSegment = null;
+			try
+			{
+				music = MusicPlayer.Play( FileSystem.Data, audioSeg.Path );
+				music.OnFinished += () => Finished = true;
+			}
+			catch ( Exception e )
+			{
+				Error = e.Message;
+				Log.Warning( $"[bimp] Failed to play {audioSeg.Path}: {e.Message}" );
+			}
+		}
+		else if ( pendingLocalPath is { } localPath )
+		{
+			pendingLocalPath = null;
+			PlayFile( localPath, pendingLocalAudio );
+		}
+		else
+		{
+			if ( video is not null )
+			{
+				if ( video.PlaybackTime > 0.05f ) video.Seek( 0 );
+				video.Resume();
+			}
+
+			if ( music is not null )
+			{
+				if ( music.PlaybackTime > 0.05f ) music.Seek( 0 );
+				music.Paused = false;
+			}
+		}
 	}
 
 	/// <summary>
@@ -279,6 +376,11 @@ public sealed class MediaBackend : IDisposable
 			if ( disposed ) return;
 
 			if ( path is null ) PlayUrlNow( url, audio );
+			else if ( standby )
+			{
+				pendingLocalPath = path;
+				pendingLocalAudio = audio;
+			}
 			else PlayFile( path, audio );
 		}
 		catch ( OperationCanceledException )
@@ -330,14 +432,31 @@ public sealed class MediaBackend : IDisposable
 			{
 				music = MusicPlayer.PlayUrl( url );
 				music.OnFinished += () => Finished = true;
+				if ( standby )
+				{
+					music.Volume = 0;
+					music.Paused = true;
+				}
 			}
 			else
 			{
 				video = new VideoPlayer();
 				videoSink.Attach( video, null, null, "video" );
-				video.OnLoaded += () => loaded = true;
+				video.OnLoaded += () =>
+				{
+					loaded = true;
+					if ( standby && video is not null )
+					{
+						video.Audio.Volume = 0;
+						video.Pause();
+					}
+				};
 				video.OnFinished += () => Finished = true;
+				if ( standby )
+					video.Audio.Volume = 0;
 				video.Play( url );
+				if ( standby )
+					video.Pause();
 			}
 			_ = CheckReachable( url );
 		}
@@ -399,7 +518,7 @@ public sealed class MediaBackend : IDisposable
 		// merged media starts at a keyframe close behind where the synced time will be once the first segment is
 		// ready, or at the next one and waits there (see SegmentPlayer.SyncedTime) - it never seeks forward. The start
 		// of a video just plays from the beginning, a load time behind.
-		var planAhead = plan.Kind is StreamKind.Merge or StreamKind.Hls && !audioOnly && startTime >= FreshStartSeconds;
+		var planAhead = !standby && plan.Kind is StreamKind.Merge or StreamKind.Hls && !audioOnly && startTime >= FreshStartSeconds;
 		var plannedStart = planAhead ? startTime + (float)SinceCreated + firstSegmentSeconds : startTime;
 		var maxLag = planAhead ? MaxStartLag : float.MaxValue;
 		sinceSegmenter = 0;
@@ -408,7 +527,7 @@ public sealed class MediaBackend : IDisposable
 		{
 			// a finished HLS playlist: remuxed from the segment at (or just after) the planned start, like merged media
 			live = new Resolver.Live.LiveStream( plan.DirectUrl, StreamSessions.NewCacheDirectory(), audioOnly ? AudioOnlyHeight : TokenHeight( token, 720 ), true, plannedStart, maxLag );
-			segments = new SegmentPlayer( live.Segmenter );
+			segments = new SegmentPlayer( live.Segmenter ) { Standby = standby };
 			return;
 		}
 
@@ -421,7 +540,7 @@ public sealed class MediaBackend : IDisposable
 			return;
 		}
 
-		segments = new SegmentPlayer( segmenter );
+		segments = new SegmentPlayer( segmenter ) { Standby = standby };
 	}
 
 	async Task StartAudioFile()
@@ -433,6 +552,11 @@ public sealed class MediaBackend : IDisposable
 			if ( disposed || segment is null ) return;
 			audioSegmentStart = segment.Start;
 			audioSegmentEnd = segment.End;
+			if ( standby )
+			{
+				pendingAudioSegment = segment;
+				return;
+			}
 			music = MusicPlayer.Play( FileSystem.Data, segment.Path );
 			music.OnFinished += () => Finished = true;
 		}
@@ -477,6 +601,20 @@ public sealed class MediaBackend : IDisposable
 		{
 			firstSegmentTimed = true;
 			firstSegmentSeconds = Math.Clamp( firstSegmentSeconds * 0.5f + sinceSegmenter * 0.5f, 0.3f, 10.0f );
+		}
+
+		if ( standby )
+		{
+			if ( video is not null )
+			{
+				video.Audio.Volume = 0;
+				if ( !video.IsPaused ) video.Pause();
+			}
+			if ( music is not null )
+			{
+				music.Volume = 0;
+				if ( !music.Paused ) music.Paused = true;
+			}
 		}
 
 		segments?.Update();
@@ -574,29 +712,36 @@ public sealed class MediaBackend : IDisposable
 		Finished = false;
 	}
 
-	public void SetAudio( Vector3 position, bool spatial, float volume, float distance )
+	public void SetAudio( Vector3 position, bool spatial, float volume, float distance, float spacialBlend = 1.0f, bool nearField2D = false )
 	{
-		segments?.SetAudio( position, spatial, volume, distance );
-		live?.Segmenter.Pcm?.SetAudio( position, spatial, volume, distance );
+		if ( standby ) volume = 0;
 
+		segments?.SetAudio( position, spatial, volume, distance, nearField2D );
+		live?.Segmenter.Pcm?.SetAudio( position, spatial, volume, distance, spacialBlend );
+
+		var mixer = GetAudioMixer();
+		var effectiveSpatial = spatial && !nearField2D;
 		// Non-spatial audio is played at the listener, slightly in front so it's centered
-		var pos = spatial ? position : Vector3.Forward * 64.0f;
+		var pos = effectiveSpatial ? position : Vector3.Forward * 64.0f;
+		var directVol = spatial && nearField2D ? volume / MediaPlayer.SpatialVolumeBoost : volume;
 
 		if ( video is not null )
 		{
 			var a = video.Audio;
-			a.ListenLocal = !spatial;
+			a.TargetMixer = mixer;
+			a.ListenLocal = !effectiveSpatial;
 			a.Position = pos;
-			a.Volume = volume;
+			a.Volume = directVol;
 			a.Distance = distance;
 			a.Falloff = MediaPlayer.AudioFalloff;
 		}
 
 		if ( music is not null )
 		{
-			music.ListenLocal = !spatial;
+			music.TargetMixer = mixer;
+			music.ListenLocal = !effectiveSpatial;
 			music.Position = pos;
-			music.Volume = volume;
+			music.Volume = directVol;
 			music.Distance = distance;
 			music.Falloff = MediaPlayer.AudioFalloff;
 		}
@@ -606,6 +751,8 @@ public sealed class MediaBackend : IDisposable
 	{
 		disposed = true;
 		preparing = null;
+		pendingAudioSegment = null;
+		pendingLocalPath = null;
 		cts.Cancel();
 
 		segments?.Dispose();

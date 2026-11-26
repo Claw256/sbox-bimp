@@ -123,6 +123,7 @@ public sealed class SegmentPlayer : IDisposable
 	bool audioSpatial;
 	float audioVolume = 1;
 	float audioDistance = 2500;
+	bool audioNearField2D;
 
 	string error;
 	public string Error => error ?? feed.Error;
@@ -166,6 +167,12 @@ public sealed class SegmentPlayer : IDisposable
 	/// </summary>
 	public float? SyncedTime { get; set; }
 
+	/// <summary>
+	/// While true, segment 0 is still downloaded to disk in the background, but no <see cref="VideoPlayer"/> is opened
+	/// until standby is cleared (avoiding pause/resume stutter and audio leaks during playlist preloading).
+	/// </summary>
+	public bool Standby { get; set; }
+
 	public SegmentPlayer( ISegmentFeed feed )
 	{
 		this.feed = feed;
@@ -185,6 +192,7 @@ public sealed class SegmentPlayer : IDisposable
 
 		if ( current is null )
 		{
+			if ( Standby ) return;
 			var first = feed.IsLive ? LiveJoinSegment() : feed.TryGet( 0 );
 			if ( first is null ) return;
 			if ( !feed.IsLive && !paused && SyncedTime is { } now && first.StreamStart + first.Start - now > StartLead ) return;
@@ -444,12 +452,13 @@ public sealed class SegmentPlayer : IDisposable
 		Finished = false;
 	}
 
-	public void SetAudio( Vector3 position, bool spatial, float volume, float distance )
+	public void SetAudio( Vector3 position, bool spatial, float volume, float distance, bool nearField2D = false )
 	{
 		audioPosition = position;
 		audioSpatial = spatial;
 		audioVolume = volume;
 		audioDistance = distance;
+		audioNearField2D = nearField2D;
 		ApplyAudio( current );
 		ApplyAudio( next );
 	}
@@ -458,9 +467,12 @@ public sealed class SegmentPlayer : IDisposable
 	{
 		if ( slot?.Player is null ) return;
 		var a = slot.Player.Audio;
-		a.ListenLocal = !audioSpatial;
-		a.Position = audioSpatial ? audioPosition : Vector3.Forward * 64.0f;
-		a.Volume = slot.Preload || slot.Fading ? 0 : audioVolume;
+		var effectiveSpatial = audioSpatial && !audioNearField2D;
+		a.TargetMixer = MediaBackend.GetAudioMixer();
+		a.ListenLocal = !effectiveSpatial;
+		a.Position = effectiveSpatial ? audioPosition : Vector3.Forward * 64.0f;
+		var vol = audioSpatial && audioNearField2D ? audioVolume / MediaPlayer.SpatialVolumeBoost : audioVolume;
+		a.Volume = slot.Preload || slot.Fading ? 0 : vol;
 		a.Distance = audioDistance;
 		a.Falloff = MediaPlayer.AudioFalloff;
 	}

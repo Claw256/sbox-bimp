@@ -88,7 +88,7 @@ public sealed class BimpResolver
 	}
 
 	/// <summary>
-	/// If the link is a playlist (and not a single video from one), its videos as <see cref="MediaQueueItem.Lazy"/> items -
+	/// If the link is a playlist (or a video carrying a playlist / mix <c>list=</c>), its videos as <see cref="MediaQueueItem.Lazy"/> items -
 	/// url, title and length only; resolve each with <see cref="ResolveAsync"/> when it's played. Null for anything else.
 	/// Host only.
 	/// </summary>

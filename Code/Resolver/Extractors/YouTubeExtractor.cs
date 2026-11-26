@@ -837,9 +837,10 @@ public sealed class YouTubeExtractor : IExtractor, IPlaylistExtractor, ICaptionE
 	}
 
 	/// <summary>
-	/// The videos of a playlist link (<c>playlist?list=</c>), or of a Mix / radio link (a video with an <c>RD...</c> list:
-	/// that video, then what the mix brings), or a YouTube Music album / artist / playlist page (see <see cref="MusicPlaylistId"/>;
-	/// its songs are music.youtube.com links). Null for anything else - a video from an ordinary playlist plays alone.
+	/// The videos of a playlist link (<c>playlist?list=</c>), a watch link with any <c>list=</c> parameter (playlists,
+	/// albums, uploads, or <c>RD...</c> mixes - starting from the linked video, with the remaining tracks queued after it),
+	/// or a YouTube Music album / artist / playlist page (see <see cref="MusicPlaylistId"/>; its songs are music.youtube.com links).
+	/// Returns null for standalone videos or when a watch link's playlist is empty or private so the video plays alone.
 	/// The "next" endpoint answers with the playlist's panel, one renderer per video (long playlists are cut off there).
 	/// </summary>
 	public async Task<List<PlaylistEntry>> GetPlaylistAsync( Uri url, int max, CancellationToken ct )
@@ -848,7 +849,7 @@ public sealed class YouTubeExtractor : IExtractor, IPlaylistExtractor, ICaptionE
 		if ( videoId is not null )
 		{
 			playlistId = System.Web.HttpUtility.ParseQueryString( url.Query )["list"];
-			if ( playlistId is null || !playlistId.StartsWith( "RD", StringComparison.Ordinal ) ) return null;
+			if ( string.IsNullOrEmpty( playlistId ) ) return null;
 		}
 		else if ( string.IsNullOrEmpty( playlistId ) )
 		{
@@ -856,31 +857,68 @@ public sealed class YouTubeExtractor : IExtractor, IPlaylistExtractor, ICaptionE
 			if ( playlistId is null ) return null;
 		}
 
-		var next = await PlaylistNext( playlistId, videoId, ct );
-		var entries = new List<PlaylistEntry>();
-		var ids = new List<string>();
-
-		foreach ( var r in next.FindAll( "playlistPanelVideoRenderer" ) )
+		var isMusic = IsMusicUrl( url );
+		(List<PlaylistEntry> entries, List<string> ids) ParsePanel( JsonNode next )
 		{
-			var id = r["videoId"].Str();
-			if ( id is null || !IdPattern.IsMatch( id ) || ids.Contains( id ) ) continue;
+			var list = new List<PlaylistEntry>();
+			var seen = new List<string>();
+			if ( next is null ) return (list, seen);
 
-			var title = r["title"]?["simpleText"].Str() ?? r["title"]?["runs"]?[0]?["text"].Str() ?? id;
-			entries.Add( new PlaylistEntry( $"https://{(IsMusicUrl( url ) ? "music" : "www")}.youtube.com/watch?v={id}", title, ParseClock( r["lengthText"]?["simpleText"].Str() ) ) );
-			ids.Add( id );
+			foreach ( var r in next.FindAll( "playlistPanelVideoRenderer" ) )
+			{
+				var id = r["videoId"].Str();
+				if ( id is null || !IdPattern.IsMatch( id ) || seen.Contains( id ) ) continue;
+
+				var title = r["title"]?["simpleText"].Str() ?? r["title"]?["runs"]?[0]?["text"].Str() ?? id;
+				list.Add( new PlaylistEntry( $"https://{(isMusic ? "music" : "www")}.youtube.com/watch?v={id}", title, ParseClock( r["lengthText"]?["simpleText"].Str() ) ) );
+				seen.Add( id );
+			}
+			return (list, seen);
 		}
+
+		List<PlaylistEntry> entries;
+		List<string> ids;
 
 		if ( videoId is not null )
 		{
-			// a mix starts with the video it was made from - whatever the panel shows before it is history
+			async Task<(List<PlaylistEntry>, List<string>)> TryFetchPanel( string listId )
+			{
+				try
+				{
+					return ParsePanel( await PlaylistNext( listId, videoId, ct ) );
+				}
+				catch ( Exception e ) when ( e is not OperationCanceledException )
+				{
+					Log.Trace( $"[bimp] youtube playlist {listId} for {videoId}: {e.Message}" );
+					return (new List<PlaylistEntry>(), new List<string>());
+				}
+			}
+
+			(entries, ids) = await TryFetchPanel( playlistId );
+
+			// Personalized mixes (e.g. RDMM, RDCLAK..., RDQM...) can be empty without cookies;
+			// fall back to the public radio mix seeded from this video.
+			if ( entries.Count == 0 && playlistId.StartsWith( "RD", StringComparison.Ordinal ) && playlistId != $"RD{videoId}" )
+			{
+				(entries, ids) = await TryFetchPanel( $"RD{videoId}" );
+			}
+
+			if ( entries.Count == 0 ) return null;
+
+			// Start from the linked video - whatever the panel shows before it is history or earlier tracks.
 			var at = ids.IndexOf( videoId );
 			if ( at > 0 ) entries.RemoveRange( 0, at );
 			else if ( at < 0 ) entries.Insert( 0, new PlaylistEntry( url.ToString(), videoId, 0 ) );
-			// the link itself, so its start time (t=) still applies
+			// Preserve the original link on the first entry so its start time (t=) still applies.
 			entries[0] = entries[0] with { Url = url.ToString() };
 		}
+		else
+		{
+			var next = await PlaylistNext( playlistId, null, ct );
+			(entries, ids) = ParsePanel( next );
+			if ( entries.Count == 0 ) throw new ResolveException( "That YouTube playlist is empty or private." );
+		}
 
-		if ( entries.Count == 0 ) throw new ResolveException( "That YouTube playlist is empty or private." );
 		return entries.Take( max ).ToList();
 	}
 

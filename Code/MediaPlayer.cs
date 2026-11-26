@@ -85,7 +85,14 @@ public sealed class MediaPlayer : Component
 	/// compensating for spatialization attenuation without changing 2D playback.
 	/// </summary>
 	public const float SpatialVolumeBoost = 1.25f;
-	public const float SpatialDistanceScale = 1.25f;
+	public const float SpatialDistanceScale = 0.85f;
+
+	// Near-field 2D stereo zone for 3D audio: SoundHandle (LivePcmAudio) blends SpacialBlend smoothly over 250..550u,
+	// while VideoPlayer.Audio / MusicPlayer (which don't expose SpacialBlend) use ListenLocal with hysteresis.
+	const float SpatialBlendStart = 250.0f;
+	const float SpatialBlendSpan = 300.0f;
+	const float NearFieldEnterDistance = 250.0f;
+	const float NearFieldExitDistance = 310.0f;
 
 	/// <summary> 3D for this player: the player's own setting, unless they've turned 3D audio off (bimp_spatial). </summary>
 	public bool EffectiveSpatial => Spatial && MediaSettings.SpatialAudio;
@@ -402,11 +409,13 @@ public sealed class MediaPlayer : Component
 	protected override void OnDestroy()
 	{
 		DisposeBackend();
+		DisposeNextBackend();
 	}
 
 	protected override void OnDisabled()
 	{
 		DisposeBackend();
+		DisposeNextBackend();
 	}
 
 	protected override void OnUpdate()
@@ -753,8 +762,9 @@ public sealed class MediaPlayer : Component
 		}
 	}
 
-	void StartItem( MediaQueueItem item )
+	void StartItem( MediaQueueItem item, bool gapless = false )
 	{
+		startedGapless = gapless;
 		CurrentUrl = item.Url;
 		PlayUrl = item.PlayUrl;
 		Title = item.Title;
@@ -788,8 +798,9 @@ public sealed class MediaPlayer : Component
 		{
 			var next = Queue[0];
 			Queue.RemoveAt( 0 );
+			if ( failedPreResolveUrl == next.Url ) failedPreResolveUrl = null;
 			if ( next.Lazy ) StartLazyAsync( next ).FireAndForget( $"lazy start of {next.Title}" );
-			else StartItem( next );
+			else StartItem( next, gapless: true );
 			return;
 		}
 
@@ -804,6 +815,7 @@ public sealed class MediaPlayer : Component
 		if ( !IsAuthority ) return;
 
 		resolveToken++;
+		startedGapless = false;
 		CurrentUrl = null;
 		PlayUrl = null;
 		Title = null;
@@ -874,16 +886,60 @@ public sealed class MediaPlayer : Component
 		endedPlayId = -1;
 	}
 
+	string preResolvingUrl;
+	string failedPreResolveUrl;
+	bool startedGapless;
+
+	async Task PreResolveNextAsync( MediaQueueItem entry )
+	{
+		try
+		{
+			var resolved = await ResolveLazyAsync( entry, entry.RequestedBy );
+			if ( !this.IsValid() ) return;
+			if ( preResolvingUrl == entry.Url ) preResolvingUrl = null;
+
+			if ( Queue.Count > 0 && Queue[0].Lazy && Queue[0].Url == entry.Url )
+				Queue[0] = resolved;
+		}
+		catch ( Exception e )
+		{
+			if ( !this.IsValid() ) return;
+			if ( preResolvingUrl == entry.Url ) preResolvingUrl = null;
+			failedPreResolveUrl = entry.Url;
+			Log.Warning( $"[bimp] Pre-resolve failed for {entry.Url}: {e.Message}" );
+		}
+	}
+
 	void UpdateAuthority()
 	{
 		if ( !HasMedia || Paused || IsLive ) return;
 		if ( endedPlayId == PlayId ) return;
 
+		var elapsed = Time.NowDouble - StartTime;
+		var hasNext = AutoPlayNext && !Loop && Queue.Count > 0;
+
+		// Pre-resolve the next lazy playlist entry before the current track ends so clients can preload it in standby
+		if ( hasNext && MediaDuration > 0 && MediaDuration - elapsed <= 20.0 )
+		{
+			var upcoming = Queue[0];
+			if ( upcoming.Lazy && upcoming.Url != preResolvingUrl && upcoming.Url != failedPreResolveUrl )
+			{
+				preResolvingUrl = upcoming.Url;
+				PreResolveNextAsync( upcoming ).FireAndForget( $"pre-resolve {upcoming.Title}" );
+			}
+		}
+
 		var ended = false;
 
 		// Known duration - use the clock, works on dedicated servers too
-		if ( MediaDuration > 0 && Time.NowDouble - StartTime >= MediaDuration + 1.0 )
-			ended = true;
+		if ( MediaDuration > 0 )
+		{
+			var endGrace = hasNext ? (startedGapless ? 0.1 : 1.0) : 1.0;
+			if ( elapsed >= MediaDuration + endGrace )
+				ended = true;
+			else if ( hasNext && Backend is not null && backendKey == CurrentKey && Backend.Finished && elapsed >= MediaDuration - 0.5 )
+				ended = true;
+		}
 
 		// Unknown duration - trust our own playback, if we have one
 		if ( MediaDuration <= 0 && Backend is not null && Backend.Finished && backendKey == CurrentKey )
@@ -899,6 +955,7 @@ public sealed class MediaPlayer : Component
 	{
 		if ( Loop )
 		{
+			startedGapless = false;
 			Paused = false;
 			StartTime = Time.NowDouble;
 			PlayId++; // force everyone to reload, the decoder has stopped
@@ -921,6 +978,82 @@ public sealed class MediaPlayer : Component
 	/// <summary> The audio flag is in the key because a direct url is the same url in both views, and still has to be opened again. </summary>
 	static string KeyFor( int playId, string url, bool audioOnly )
 		=> string.IsNullOrEmpty( url ) ? null : audioOnly ? $"{playId}|{url}|audio" : $"{playId}|{url}";
+
+	/// <summary> Stream identity without PlayId, used to match a standby-preloaded next backend against the incoming track. </summary>
+	static string StreamKeyFor( string url, bool audioOnly )
+		=> string.IsNullOrEmpty( url ) ? null : audioOnly ? $"{url}|audio" : url;
+
+	static string LocalStreamUrlFor( MediaQueueItem item, bool audioOnly )
+	{
+		var quality = MediaStreamOptions.ChooseQuality( MediaStreamOptions.ParseQualities( item.Qualities ), MediaSettings.Quality );
+		var track = MediaStreamOptions.ChooseAudioTrack( MediaStreamOptions.ParseAudioTracks( item.AudioTracks ), MediaSettings.AudioLanguage );
+		return MediaStreamOptions.ApplyTo( item.PlayUrl, quality, track, audioOnly );
+	}
+
+	MediaBackend nextBackend;
+	string nextBackendKey;
+	string failedPreloadKey;
+	int lastPlayId = -1;
+	bool nearField2D;
+
+	void DisposeNextBackend()
+	{
+		nextBackend?.Dispose();
+		nextBackend = null;
+		nextBackendKey = null;
+	}
+
+	void UpdateNextPreload()
+	{
+		if ( !HasMedia || Paused || IsLive || Loop || !AutoPlayNext || MediaDuration <= 0 || Queue.Count == 0 || Backend is null || !Backend.Loaded )
+		{
+			DisposeNextBackend();
+			return;
+		}
+
+		var remaining = MediaDuration - CurrentTime;
+		if ( remaining > 18.0f )
+		{
+			DisposeNextBackend();
+			return;
+		}
+
+		var next = Queue[0];
+		if ( next.Lazy || next.IsLive || string.IsNullOrEmpty( next.PlayUrl ) )
+		{
+			DisposeNextBackend();
+			return;
+		}
+
+		var canSwitch = !AudioOnlyPlayer && !next.AudioOnly && !next.IsLive;
+		var nextAudioOnly = !canSwitch && (AudioOnlyPlayer || next.AudioOnly) || canSwitch && (IsAuthority ? WantsAudioView( next ) : next.IsMusic);
+		var nextUrl = LocalStreamUrlFor( next, nextAudioOnly );
+		var wantNextKey = StreamKeyFor( nextUrl, nextAudioOnly );
+
+		if ( wantNextKey != nextBackendKey )
+			DisposeNextBackend();
+
+		if ( nextBackend is null )
+		{
+			if ( remaining > 12.0f || wantNextKey is null || wantNextKey == failedPreloadKey )
+				return;
+
+			var startAt = Math.Max( 0, next.StartAt );
+			nextBackendKey = wantNextKey;
+			nextBackend = PlayToken.IsToken( nextUrl )
+				? MediaBackend.CreateNative( nextUrl, nextAudioOnly, next.SeekByReload ? startAt : 0, standby: true )
+				: MediaBackend.Create( nextUrl, nextAudioOnly, 0, standby: true );
+		}
+
+		nextBackend.Present();
+		nextBackend.SetAudio( SoundPositionFor( Sound.Listener.Position ), false, 0, ScaledAudioDistance );
+
+		if ( nextBackend.Error is not null )
+		{
+			failedPreloadKey = nextBackendKey;
+			DisposeNextBackend();
+		}
+	}
 
 	/// <summary>
 	/// Throw away local playback and start it again at the synced time.
@@ -984,14 +1117,46 @@ public sealed class MediaPlayer : Component
 
 		if ( wantKey != backendKey )
 		{
-			DisposeBackend();
-			backendKey = wantKey;
+			var canSwap = wantKey is not null
+				&& !IsLive
+				&& nextBackend is not null
+				&& nextBackend.Error is null
+				&& PlayId != lastPlayId
+				&& nextBackendKey == StreamKeyFor( LocalStreamUrl, AudioOnly );
 
-			if ( wantKey is not null )
-				CreateBackend();
+			if ( canSwap )
+			{
+				DisposeBackend();
+				Backend = nextBackend;
+				nextBackend = null;
+				nextBackendKey = null;
+				backendKey = wantKey;
+				Backend.Activate();
+				sinceCorrection = 0;
+				initialSeekPending = true;
+				appliedSeekId = SeekId;
+				lastAppliedPaused = !Paused;
+				ResetStallTimer();
+			}
+			else
+			{
+				DisposeBackend();
+				if ( wantKey is null ) DisposeNextBackend();
+				backendKey = wantKey;
+
+				if ( wantKey is not null )
+					CreateBackend();
+			}
+
+			lastPlayId = PlayId;
+			failedPreloadKey = null;
 		}
 
-		if ( Backend is null ) return;
+		if ( Backend is null )
+		{
+			DisposeNextBackend();
+			return;
+		}
 
 		Backend.SyncedTime = Paused || IsLive ? null : CurrentTime;
 		Backend.Present();
@@ -1003,19 +1168,37 @@ public sealed class MediaPlayer : Component
 			ShowNotice( Backend.Warning );
 		}
 
+		var listenerPos = Sound.Listener.Position;
+		var soundPos = SoundPositionFor( listenerPos );
 		var spatial = EffectiveSpatial;
 		var volume = Volume * MediaSettings.EffectiveVolume;
 		var distance = ScaledAudioDistance;
+		var spacialBlend = 1.0f;
 		if ( spatial )
 		{
+			var dist = listenerPos.Distance( soundPos );
+			spacialBlend = ((dist - SpatialBlendStart) / SpatialBlendSpan).Clamp( 0.0f, 1.0f );
+			if ( nearField2D )
+			{
+				if ( dist > NearFieldExitDistance ) nearField2D = false;
+			}
+			else if ( dist < NearFieldEnterDistance )
+			{
+				nearField2D = true;
+			}
+
 			volume *= SpatialVolumeBoost;
 			distance *= SpatialDistanceScale;
 		}
-		else if ( FlatWithDistance )
+		else
 		{
-			volume *= DistanceFade( Sound.Listener.Position );
+			nearField2D = false;
+			if ( FlatWithDistance )
+				volume *= DistanceFade( listenerPos );
 		}
-		Backend.SetAudio( SoundPositionFor( Sound.Listener.Position ), spatial, volume, distance );
+		Backend.SetAudio( soundPos, spatial, volume, distance, spacialBlend, nearField2D );
+
+		UpdateNextPreload();
 
 		if ( Backend.Error is not null )
 		{

@@ -55,6 +55,7 @@ public sealed class LivePcmAudio : IDisposable
 	bool spatial;
 	float volume = 1;
 	float distance = 2500;
+	float spacialBlend = 1;
 
 	public int SampleRate => sampleRate;
 
@@ -138,23 +139,26 @@ public sealed class LivePcmAudio : IDisposable
 			Offset = writtenUntil - (stream.QueuedSampleCount + stream.LatencySamplesCount) / MixerRate - videoTime;
 	}
 
-	public void SetAudio( Vector3 pos, bool isSpatial, float vol, float dist )
+	public void SetAudio( Vector3 pos, bool isSpatial, float vol, float dist, float blend = 1.0f )
 	{
 		position = pos;
 		spatial = isSpatial;
 		volume = vol;
 		distance = dist;
+		spacialBlend = blend;
 		Apply();
 	}
 
 	void Apply()
 	{
 		if ( !handle.IsValid() ) return;
+		handle.TargetMixer = MediaBackend.GetAudioMixer();
 		handle.ListenLocal = !spatial;
 		handle.Position = spatial ? position : Vector3.Forward * 64.0f;
 		handle.Volume = volume;
 		handle.Distance = distance;
 		handle.Falloff = MediaPlayer.AudioFalloff;
+		handle.SpacialBlend = spatial ? spacialBlend : 0.0f;
 	}
 
 	public void Dispose()
