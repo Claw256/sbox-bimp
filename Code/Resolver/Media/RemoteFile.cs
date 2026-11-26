@@ -102,9 +102,11 @@ public sealed class RemoteFile
 	RealTimeSince sinceRefresh;
 	int refreshes;
 
+#if BIMP_DEV
 	/// <summary> [probe] bimp_probe_refuse: answer 403 without touching the network, to exercise the refresh and the session re-resolve. </summary>
 	bool poisoned;
 	public void PoisonForProbe() => poisoned = true;
+#endif
 
 	/// <summary> The resolver client that minted <see cref="Url"/> (null off YouTube) - carried into the <see cref="FetchException"/> of a refusal. </summary>
 	public string ClientKey { get; set; }
@@ -259,7 +261,11 @@ public sealed class RemoteFile
 			ct.ThrowIfCancellationRequested();
 
 			// the url says when it dies: swap it before that, rather than after the 403 (same limits as a refusal's refresh)
+#if BIMP_DEV
 			if ( attempt == 0 && !poisoned && CanRefresh && ExpiringSoon() )
+#else
+			if ( attempt == 0 && CanRefresh && ExpiringSoon() )
+#endif
 			{
 				refreshes++;
 				sinceRefresh = 0;
@@ -285,6 +291,7 @@ public sealed class RemoteFile
 				// no User-Agent here: the engine rejects setting it (measured 2026-10-02), so media GETs can't
 				// claim the minting client's identity - a refusal recovers by re-resolving past that client
 				var headers = new Dictionary<string, string> { ["Range"] = $"bytes={start}-{start + count - 1}" };
+#if BIMP_DEV
 				var requestStart = Trace.On ? Trace.Now : 0;
 				Trace.Mark( TraceId.DownloadBegin, count );
 
@@ -292,6 +299,9 @@ public sealed class RemoteFile
 				// session re-resolve can be exercised on demand
 				if ( poisoned ) status = 403;
 				else if ( !buffered )
+#else
+				if ( !buffered )
+#endif
 				{
 					// the body is copied from the response into the caller's buffer as it arrives. An error status throws, so
 					// the window is exactly the bytes asked for: a body that outgrows it is a server that ignored the range
@@ -310,7 +320,9 @@ public sealed class RemoteFile
 						continue;
 					}
 
+#if BIMP_DEV
 					if ( Trace.On ) Trace.Mark( TraceId.DownloadEnd, (int)window.Position, Trace.Now - requestStart );
+#endif
 					return (null, 0, (int)window.Position);
 				}
 				else
@@ -322,7 +334,9 @@ public sealed class RemoteFile
 					{
 						var data = await response.Content.ReadAsByteArrayAsync( ct );
 						var total = TotalSize( response, status );
+#if BIMP_DEV
 						if ( Trace.On ) Trace.Mark( TraceId.DownloadEnd, data.Length, Trace.Now - requestStart );
+#endif
 
 						// A server that ignores Range sends the whole file
 						var offset = 0;

@@ -162,6 +162,7 @@ public sealed class PadNavigation
 		return MathF.Abs( x ) > MathF.Abs( y ) ? new Vector2( MathF.Sign( x ), 0 ) : new Vector2( 0, MathF.Sign( y ) );
 	}
 
+#if BIMP_DEV
 	/// <summary> For probes: one move as if the D-pad was pushed that way (left/right adjusts first, as on the pad). </summary>
 	internal void ProbeStep( Panel root, Vector2 direction )
 	{
@@ -169,6 +170,7 @@ public sealed class PadNavigation
 		if ( Focused is null || !controls.Contains( Focused ) ) Focus( controls.FirstOrDefault() );
 		if ( Focused is not null ) Step( controls, direction );
 	}
+#endif
 
 	void Step( List<Panel> controls, Vector2 direction )
 	{

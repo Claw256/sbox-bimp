@@ -11,7 +11,7 @@
 	Created on demand by MediaRemote.Open, never networked.
 *@
 
-<root class="mediaremote @(PadMode ? "pad" : "")">
+<root class="mediaremote @(PadMode ? "pad" : "") @(IsLightTheme ? "bimp-light" : "")">
 
 	@if ( Target is not null )
 	{
@@ -23,6 +23,7 @@
 				<div class="close nav" onclick="@Close"><i>close</i></div>
 			</div>
 
+			<div class="body">
 			<div class="now">
 				@if ( Target.HasMedia )
 				{
@@ -69,6 +70,11 @@
 					}
 					<div class="btn nav" onclick="@Target.RequestSkip"><i>skip_next</i></div>
 					<div class="btn nav" onclick="@Target.RequestStop"><i>stop</i></div>
+					@if ( !Target.IsLive )
+					{
+						<div class="btn toggle nav @(Target.Loop ? "active" : "")" onclick="@( () => Target.RequestSetLoop( !Target.Loop ) )" tooltip="@(Target.Loop ? "Loop current track: On" : "Loop current track: Off")"><i>repeat_one</i></div>
+					}
+					<div class="btn toggle nav @(Target.AutoPlayNext ? "active" : "")" onclick="@( () => Target.RequestSetAutoPlayNext( !Target.AutoPlayNext ) )" tooltip="@(Target.AutoPlayNext ? "Auto-play next in queue: On" : "Auto-play next in queue: Off")"><i>playlist_play</i></div>
 				</div>
 			}
 
@@ -196,6 +202,7 @@
 					}
 				</div>
 			</div>
+			</div>
 
 			<div class="footer">
 				<div class="btn small nav" onclick="@ToggleMute"><i>@(MediaSettings.Mute ? "volume_off" : "volume_up")</i></div>
@@ -316,6 +323,9 @@
 	/// <summary> Played with a controller right now (the engine switches as soon as they touch the keyboard or pad). </summary>
 	bool PadMode => Input.UsingController;
 
+	/// <summary> Follow Sandbox's Light/Dark UI theme when running in Sandbox; defaults to Dark elsewhere. </summary>
+	bool IsLightTheme => string.Equals( ConsoleSystem.GetValue( "sandbox.ui_theme" ), "Light", StringComparison.OrdinalIgnoreCase );
+
 	readonly PadNavigation Pad = new();
 
 	/// <summary> The engine's virtual cursor (left stick moves a pointer) is off while we navigate; this was its setting. </summary>
@@ -364,6 +374,7 @@
 		if ( MathF.Abs( screen.Scale - scale ) > 0.001f ) screen.Scale = scale;
 	}
 
+#if BIMP_DEV
 	/// <summary> For probes: each option of an open menu, its classes, and * on the pad's selection. </summary>
 	IEnumerable<string> MenuOptions()
 	{
@@ -390,6 +401,7 @@
 		Pad.ProbeStep( Panel, d );
 		return $"{direction} -> [{Pad.Focused?.Classes}] volume={MediaSettings.Volume:0.00}";
 	}
+#endif
 
 	void RestoreVirtualCursor()
 	{
@@ -444,7 +456,7 @@
 			return;
 		}
 
-		MenuStyle.Apply( Panel );
+		MenuStyle.Apply( Panel, IsLightTheme );
 		FitToScreen();
 
 		if ( Input.EscapePressed )
@@ -468,7 +480,7 @@
 		}
 
 		// Seek once the slider has settled, rather than spamming the host while dragging
-		if ( pendingSeek.HasValue && sincePendingSeek > 0.3f )
+		if ( pendingSeek.HasValue && sincePendingSeek > 0.15f )
 		{
 			Target.RequestSeek( pendingSeek.Value );
 			pendingSeek = null;
@@ -478,7 +490,8 @@
 	void OnSeekChanged( float value )
 	{
 		if ( Target is null || !Target.CanLocalControl ) return;
-		if ( MathF.Abs( value - Target.CurrentTime ) < 1.5f && !pendingSeek.HasValue ) return; // our own refresh
+		var toStart = value <= 0.5f && Target.CurrentTime > 0.5f;
+		if ( !toStart && MathF.Abs( value - Target.CurrentTime ) < 0.75f && !pendingSeek.HasValue ) return; // our own refresh
 
 		pendingSeek = value;
 		sincePendingSeek = 0;
@@ -629,7 +642,7 @@
 			HashCode.Combine( Target.PlayId, Target.Title, Target.Paused, Target.Status, Target.LocalNotice, (int)Target.CurrentTime, Target.MediaDuration ),
 			HashCode.Combine( QueueHash(), MediaSettings.Mute, MediaSettings.Volume, MediaSettings.SpatialAudio, Target.CanLocalControl, pendingSeek, PadMode ),
 			HashCode.Combine( Target.Qualities, Target.AudioTracks, MediaSettings.Quality, MediaSettings.AudioLanguage, PlayingAsText, ShowRecent, RecentLinks.Version ),
-			HashCode.Combine( Target.CaptionTracks, MediaSettings.Subtitles, MediaSettings.SubtitleLanguage, Target.AudioOnly, Target.CanSwitchView )
+			HashCode.Combine( Target.CaptionTracks, MediaSettings.Subtitles, MediaSettings.SubtitleLanguage, Target.AudioOnly, Target.CanSwitchView, IsLightTheme, Target.Loop, Target.AutoPlayNext )
 		);
 	}
 

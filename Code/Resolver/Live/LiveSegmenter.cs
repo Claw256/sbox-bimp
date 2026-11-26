@@ -491,7 +491,9 @@ public sealed class LiveSegmenter : ISegmentFeed, IDisposable
 
 	void WriteSegment( int seq, long start, long end, long until, VideoFormat segFormat, List<VideoSample> flush )
 	{
+#if BIMP_DEV
 		var snapTimer = System.Diagnostics.Stopwatch.StartNew();
+#endif
 		var v = video.Where( s => s.Dts >= start && s.Dts < until ).ToList();
 		var a = LowLatency ? new List<AudioSample>() : audio.Where( s => s.Pts >= start && s.Pts < until ).ToList();
 		if ( v.Count == 0 && a.Count == 0 ) return;
@@ -499,7 +501,9 @@ public sealed class LiveSegmenter : ISegmentFeed, IDisposable
 		var overlap = (float)(Math.Max( 0, (v.Count > 0 ? v[^1].Dts : a.Count > 0 ? a[^1].Pts : end) - end ) / (double)Clock);
 		if ( flush is not null && v.Count > 0 ) v.AddRange( flush );
 
+#if BIMP_DEV
 		MediaProbe.Note( $"segment {seq} cut, snapshot {snapTimer.Elapsed.TotalMilliseconds:0.0}ms" );
+#endif
 		WriteSegmentAsync( seq, start, end, overlap, v, segFormat, a, aac ).FireAndForget( $"write live segment {seq}" );
 	}
 
@@ -517,6 +521,7 @@ public sealed class LiveSegmenter : ISegmentFeed, IDisposable
 		{
 			await GameTask.RunInThreadAsync( () =>
 			{
+#if BIMP_DEV
 				Trace.WorkerEnter();
 				try
 				{
@@ -528,6 +533,10 @@ public sealed class LiveSegmenter : ISegmentFeed, IDisposable
 				{
 					Trace.WorkerExit();
 				}
+#else
+				using var file = FileSystem.Data.OpenWrite( path );
+				Mp4Writer.Write( file, start, v, segFormat, a, segAac );
+#endif
 			} );
 		}
 		catch ( Exception e )
@@ -545,7 +554,9 @@ public sealed class LiveSegmenter : ISegmentFeed, IDisposable
 		}
 
 		WriteMilliseconds = timer.Elapsed.TotalMilliseconds;
+#if BIMP_DEV
 		MediaProbe.Note( $"segment {seq} written in {WriteMilliseconds:0}ms" );
+#endif
 
 		finished[seq] = new MediaSegment
 		{

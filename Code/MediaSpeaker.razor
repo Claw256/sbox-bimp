@@ -1,4 +1,5 @@
 @using System
+@using System.Linq
 @using Sandbox
 @using Sandbox.UI
 @namespace Bimp
@@ -16,7 +17,7 @@
 		<i>@(Player?.HasMedia == true ? "graphic_eq" : "speaker")</i>
 		@if ( ShowUseHint )
 		{
-			<div class="title hint"><span>Press</span><InputGlyph Action="use"></InputGlyph><span>to play something</span></div>
+			<div class="title hint"><span>Press</span><InputGlyph Action="@UseAction"></InputGlyph><span>to play something</span></div>
 		}
 		else
 		{
@@ -25,6 +26,24 @@
 	</div>
 
 	<SpectrumBars Player="@Player"></SpectrumBars>
+
+	@if ( Player is not null && Player.HasMedia && Player.CanLocalControl )
+	{
+		<div class="controls">
+			@if ( !Player.IsLive )
+			{
+				<div class="btn playpause @AimedClass( "playpause" )" onclick="@TogglePause" tooltip="@(Player.Paused ? "Play" : "Pause")"><i>@(Player.Paused ? "play_arrow" : "pause")</i></div>
+			}
+			<div class="btn next @AimedClass( "next" )" onclick="@Next" tooltip="Next"><i>skip_next</i></div>
+			<div class="btn stop @AimedClass( "stop" )" onclick="@Stop" tooltip="Stop"><i>stop</i></div>
+			<div class="divider"></div>
+			@if ( !Player.IsLive )
+			{
+				<div class="btn toggle loop @(Player.Loop ? "active" : "") @AimedClass( "loop" )" onclick="@ToggleLoop" tooltip="@(Player.Loop ? "Loop: On" : "Loop: Off")"><i>repeat_one</i></div>
+			}
+			<div class="btn toggle autoplay @(Player.AutoPlayNext ? "active" : "") @AimedClass( "autoplay" )" onclick="@ToggleAutoPlay" tooltip="@(Player.AutoPlayNext ? "Auto-play next: On" : "Auto-play next: Off")"><i>playlist_play</i></div>
+		</div>
+	}
 
 	<div class="footer">
 		<div class="time">@TimeText</div>
@@ -38,6 +57,8 @@
 	{
 		<div class="notice">@Player.LocalNotice</div>
 	}
+
+	<div class="press-dot" @ref="PressDot"><InputGlyph Action="@UseAction"></InputGlyph></div>
 
 </root>
 
@@ -57,6 +78,57 @@
 	/// The panel size the UI is designed for.
 	/// </summary>
 	[Property, Group( "Layout" ), ShowIf( nameof( FitToPanel ), true )] public Vector2 DesignSize { get; set; } = new Vector2( 560, 280 );
+
+	/// <summary>
+	/// Add a WorldInput to the camera if the scene doesn't have one, so the buttons can be clicked.
+	/// </summary>
+	[Property, Group( "Controls" )] public bool AddWorldInput { get; set; } = true;
+
+	/// <summary>
+	/// How far away you can be for looking at the speaker to count. Uses the WorldPanel's interaction range if 0.
+	/// </summary>
+	[Property, Group( "Controls" )] public float LookRange { get; set; } = 0;
+
+	/// <summary>
+	/// Don't count looking at the speaker through walls.
+	/// </summary>
+	[Property, Group( "Controls" )] public bool CheckLineOfSight { get; set; } = true;
+
+	/// <summary>
+	/// The input action that presses the aimed button, or opens the full remote.
+	/// </summary>
+	[Property, Group( "Controls" ), InputAction] public string UseAction { get; set; } = "use";
+
+	/// <summary>
+	/// Is the local player looking at (or pointing the mouse at) this speaker right now?
+	/// </summary>
+	public bool IsLookedAt { get; private set; }
+
+	/// <summary>
+	/// The control under the local player's crosshair: "playpause", "next", "stop", "loop", or "autoplay". Null otherwise.
+	/// </summary>
+	public string AimedControl { get; private set; }
+
+	static readonly string[] ControlNames = { "playpause", "next", "stop", "loop", "autoplay" };
+
+	string AimedClass( string name ) => AimedControl == name ? "aimed" : "";
+
+	/// <summary>
+	/// A human readable name for what pressing USE on the aimed control does, for tooltips.
+	/// </summary>
+	public string AimedActionName => AimedControl switch
+	{
+		"playpause" => Player?.Paused == true ? "Play" : "Pause",
+		"next" => "Next",
+		"stop" => "Stop",
+		"loop" => Player?.Loop == true ? "Loop: On" : "Loop: Off",
+		"autoplay" => Player?.AutoPlayNext == true ? "Auto-play: On" : "Auto-play: Off",
+		_ => null,
+	};
+
+	Panel PressDot { get; set; }
+	Panel aimedPanel;
+	Vector2 lookPoint;
 
 	string TitleText
 	{
@@ -90,11 +162,211 @@
 		if ( Scene.IsEditor ) return;
 
 		Player ??= GetComponentInParent<MediaPlayer>();
+
+		EnsureWorldInput();
+		UpdateLook();
+		UpdateUse();
+		UpdatePressDot();
 	}
+
+	#region Looking at the speaker
+
+	void EnsureWorldInput()
+	{
+		if ( !AddWorldInput || Scene.Camera is null ) return;
+		if ( Scene.GetAllComponents<Sandbox.WorldInput>().Any() ) return;
+
+		var input = Scene.Camera.GameObject.Components.Create<Sandbox.WorldInput>();
+		input.Flags |= ComponentFlags.NotSaved | ComponentFlags.NotNetworked;
+	}
+
+	void UpdateLook()
+	{
+		IsLookedAt = TryGetLookPoint( out lookPoint );
+
+		Panel aimed = null;
+		AimedControl = IsLookedAt && Player is not null && Player.HasMedia && Player.CanLocalControl
+			? FindControlAt( lookPoint, out aimed )
+			: null;
+		aimedPanel = aimed;
+	}
+
+	bool TryGetLookPoint( out Vector2 point )
+	{
+		point = default;
+
+		var camera = Scene.Camera;
+		var worldPanel = Components.Get<Sandbox.WorldPanel>();
+		if ( camera is null || worldPanel is null || !worldPanel.Enabled ) return false;
+		if ( MediaRemote.IsOpen( Scene ) ) return false;
+
+		var ray = Mouse.Active ? camera.ScreenPixelToRay( Mouse.Position ) : new Ray( camera.WorldPosition, camera.WorldRotation.Forward );
+		var range = LookRange > 0 ? LookRange : worldPanel.InteractionRange;
+
+		var plane = new Plane( WorldPosition, WorldRotation.Forward );
+		if ( plane.Trace( ray, true, range ) is not Vector3 hit ) return false;
+
+		var local = WorldTransform.PointToLocal( hit );
+		var scale = Sandbox.UI.WorldPanel.ScreenToWorldScale;
+		var p = new Vector2( local.y / scale, -local.z / scale );
+
+		var size = worldPanel.PanelSize;
+		var origin = Vector2.Zero;
+		if ( worldPanel.HorizontalAlign == Sandbox.WorldPanel.HAlignment.Center ) origin.x = -size.x * 0.5f;
+		if ( worldPanel.HorizontalAlign == Sandbox.WorldPanel.HAlignment.Right ) origin.x = -size.x;
+		if ( worldPanel.VerticalAlign == Sandbox.WorldPanel.VAlignment.Center ) origin.y = -size.y * 0.5f;
+		if ( worldPanel.VerticalAlign == Sandbox.WorldPanel.VAlignment.Bottom ) origin.y = -size.y;
+
+		p -= origin;
+		if ( p.x < 0 || p.y < 0 || p.x > size.x || p.y > size.y ) return false;
+
+		if ( CheckLineOfSight && IsBlocked( ray.Position, hit ) ) return false;
+
+		point = p;
+		return true;
+	}
+
+	bool IsBlocked( Vector3 from, Vector3 to )
+	{
+		var dir = (to - from).Normal;
+		var trace = Scene.Trace.Ray( from, to - dir * 4.0f ).IgnoreGameObjectHierarchy( GameObject.Root );
+
+		var local = Scene.GetAllComponents<PlayerController>().FirstOrDefault( p => !p.IsProxy );
+		if ( local.IsValid() ) trace = trace.IgnoreGameObjectHierarchy( local.GameObject );
+
+		return trace.Run().Hit;
+	}
+
+	string FindControlAt( Vector2 point, out Panel control )
+	{
+		control = null;
+		var root = Panel;
+		if ( !root.IsValid() ) return null;
+
+		var pos = LayoutPos( point );
+
+		foreach ( var p in root.Descendants )
+		{
+			if ( !p.HasClass( "btn" ) ) continue;
+			if ( !p.IsVisible || !p.IsInside( pos ) ) continue;
+
+			var name = ControlNames.FirstOrDefault( p.HasClass );
+			if ( name is null ) continue;
+
+			control = p;
+			return name;
+		}
+
+		return null;
+	}
+
+	Vector2 LayoutPos( Vector2 point )
+	{
+		var size = Components.Get<Sandbox.WorldPanel>()?.PanelSize ?? Vector2.One;
+		var rect = Panel.Box.Rect;
+		return rect.Position + new Vector2( point.x / size.x * rect.Width, point.y / size.y * rect.Height );
+	}
+
+	void UpdateUse()
+	{
+		if ( !IsLookedAt || Player is null || string.IsNullOrWhiteSpace( UseAction ) ) return;
+		if ( !Input.Pressed( UseAction ) ) return;
+
+		if ( !UseHandled.TryConsume() ) return;
+
+		if ( !TryPressAimedControl() )
+			MediaRemote.Toggle( Player );
+	}
+
+	/// <summary>
+	/// Press whatever on-speaker control the local player is aiming at. Returns false if they aren't
+	/// aiming at one - the caller then opens the full remote instead.
+	/// </summary>
+	public bool TryPressAimedControl()
+	{
+		if ( Player is null || !Player.HasMedia || !Player.CanLocalControl ) return false;
+		if ( !TryGetLookPoint( out var point ) ) return false;
+
+		var name = FindControlAt( point, out _ );
+		if ( name is null ) return false;
+
+		switch ( name )
+		{
+			case "playpause": TogglePause(); break;
+			case "next": Next(); break;
+			case "stop": Stop(); break;
+			case "loop": ToggleLoop(); break;
+			case "autoplay": ToggleAutoPlay(); break;
+		}
+
+		return true;
+	}
+
+	void UpdatePressDot()
+	{
+		if ( !PressDot.IsValid() ) return;
+
+		var root = Panel;
+		if ( AimedControl is null || !aimedPanel.IsValid() || !root.IsValid() )
+		{
+			PressDot.Style.Display = DisplayMode.None;
+			return;
+		}
+
+		var r = aimedPanel.Box.Rect;
+		var anchor = new Vector2( r.Right, r.Top );
+		var local = (anchor - root.Box.Rect.Position) * root.ScaleFromScreen;
+
+		PressDot.Style.Display = DisplayMode.Flex;
+		PressDot.Style.Left = Length.Pixels( local.x );
+		PressDot.Style.Top = Length.Pixels( local.y );
+	}
+
+	#endregion
+
+	#region Controls
+
+	bool CanAct() => Player is not null && Player.HasMedia && Player.CanLocalControl;
+
+	void TogglePause()
+	{
+		if ( !CanAct() || Player.IsLive ) return;
+		Player.RequestSetPaused( !Player.Paused );
+	}
+
+	void Next()
+	{
+		if ( !CanAct() ) return;
+		Player.RequestSkip();
+	}
+
+	void Stop()
+	{
+		if ( !CanAct() ) return;
+		Player.RequestStop();
+	}
+
+	void ToggleLoop()
+	{
+		if ( !CanAct() || Player.IsLive ) return;
+		Player.RequestSetLoop( !Player.Loop );
+	}
+
+	void ToggleAutoPlay()
+	{
+		if ( !CanAct() ) return;
+		Player.RequestSetAutoPlayNext( !Player.AutoPlayNext );
+	}
+
+	#endregion
 
 	protected override int BuildHash()
 	{
 		if ( Player is null ) return 0;
-		return HashCode.Combine( Player.PlayId, Player.Title, Player.Status, Player.Paused, (int)Player.CurrentTime, Player.Queue.Count, Player.LocalNotice );
+
+		return HashCode.Combine(
+			HashCode.Combine( Player.PlayId, Player.HasMedia, Player.Title, Player.Status, Player.Paused, Player.IsLive, (int)Player.CurrentTime ),
+			HashCode.Combine( Player.Queue.Count, Player.LocalNotice, Player.CanLocalControl, Player.Loop, Player.AutoPlayNext, AimedControl, UseAction )
+		);
 	}
 }

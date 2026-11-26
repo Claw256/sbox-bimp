@@ -1,18 +1,33 @@
+$accent: #4d90fc;
+$accent-blue: #6891e0;
+$accent-hover: #91b4ff;
+$accent-selected: #2d5da1;
+$surface-btn: rgba( 33, 39, 41, 0.85 );
+$border: #384042;
+$text-primary: #f1f5f2;
+$text-secondary: #dbe1df;
+$text-muted: #acb6b2;
+$danger: #e05555;
+
 .mediaspeaker
 {
 	width: 100%;
 	height: 100%;
 	flex-direction: column;
-	padding: 28px 36px;
-	border-radius: 24px;
-	background: linear-gradient( to bottom, #151a24, #07090d );
-	font-family: Poppins;
-	color: white;
+	padding: 24px 36px;
+	border-radius: 16px;
+	border: 2px solid $border;
+	background: linear-gradient( to bottom, #212729, #15191b );
+	font-family: "Inter";
+	color: $text-primary;
 	position: relative;
+	overflow: hidden;
+	pointer-events: all;
 
 	i
 	{
-		font-family: "Material Icons";
+		font-family: "Material Symbols Outlined";
+		font-variation-settings: 'FILL' 1, 'wght' 400, 'opsz' 24;
 	}
 
 	.header
@@ -24,7 +39,7 @@
 		i
 		{
 			font-size: 56px;
-			color: #3fa9ff;
+			color: $accent-blue;
 		}
 
 		.title
@@ -33,6 +48,7 @@
 			flex-basis: 0;
 			font-size: 40px;
 			font-weight: 700;
+			color: $text-primary;
 		}
 
 		.hint
@@ -42,7 +58,7 @@
 			gap: 10px;
 			font-size: 28px;
 			font-weight: 600;
-			opacity: 0.8;
+			color: $text-secondary;
 			white-space: nowrap;
 
 			span
@@ -55,20 +71,92 @@
 	.spectrumbars
 	{
 		flex-grow: 1;
-		margin: 20px 0;
+		min-height: 40px;
+		margin: 14px 0;
+	}
+
+	.controls
+	{
+		flex-direction: row;
+		align-items: center;
+		justify-content: center;
+		gap: 8px;
+		margin-bottom: 10px;
+		flex-shrink: 0;
+
+		.divider
+		{
+			width: 1px;
+			height: 28px;
+			margin: 0 4px;
+			background-color: $border;
+		}
+
+		.btn
+		{
+			width: 44px;
+			height: 44px;
+			border-radius: 8px;
+			align-items: center;
+			justify-content: center;
+			background-color: $surface-btn;
+			border: 1px solid rgba( 255, 255, 255, 0.12 );
+			color: $text-primary;
+			cursor: pointer;
+			transition: background-color 0.12s ease, border-color 0.12s ease, transform 0.12s ease;
+
+			i
+			{
+				font-size: 26px;
+			}
+
+			&:hover
+			{
+				background-color: $accent;
+				border-color: $accent-hover;
+				sound-in: ui.hover;
+			}
+
+			&:active
+			{
+				background-color: $accent-selected;
+				sound-in: ui.select;
+			}
+
+			&.toggle.active
+			{
+				background-color: $accent-selected;
+				border-color: $accent-hover;
+				color: #a1e2ff;
+
+				&:hover
+				{
+					background-color: $accent;
+					border-color: $accent-hover;
+					color: $text-primary;
+				}
+			}
+
+			&.aimed, &.toggle.active.aimed
+			{
+				background-color: $accent;
+				border-color: $accent-hover;
+				color: $text-primary;
+				transform: scale( 1.08 );
+			}
+		}
 	}
 
 	.footer
 	{
 		flex-direction: row;
 		font-size: 28px;
-		opacity: 0.75;
+		color: $text-muted;
 
 		.time
 		{
 			flex-grow: 1;
-			// every digit the same width, so it doesn't jiggle as it counts (Poppins has no tabular digits, Inter does)
-			font-family: Inter;
+			// every digit the same width, so it doesn't jiggle as it counts
 			font-variant-numeric: tabular-nums;
 		}
 
@@ -86,14 +174,30 @@
 		right: 20px;
 		bottom: 20px;
 		padding: 12px 20px;
-		border-radius: 12px;
-		background-color: rgba( 180, 40, 40, 0.92 );
+		border-radius: 10px;
+		background-color: $danger;
+		border: 1px solid rgba( 255, 255, 255, 0.16 );
+		color: $text-primary;
 		font-size: 26px;
+		font-weight: 600;
 	}
 
 	&.idle .spectrumbars
 	{
 		opacity: 0.3;
+	}
+
+	.press-dot
+	{
+		position: absolute;
+		display: none;
+		left: 0;
+		top: 0;
+		margin-left: -14px;
+		margin-top: -14px;
+		font-size: 22px;
+		pointer-events: none;
+		z-index: 100;
 	}
 }
 
@@ -108,6 +212,6 @@
 		flex-grow: 1;
 		height: 3%;
 		border-radius: 4px 4px 0 0;
-		background: linear-gradient( to top, #3fa9ff, #a36bff );
+		background: linear-gradient( to top, #2d5da1, #6891e0, #91b4ff );
 	}
 }

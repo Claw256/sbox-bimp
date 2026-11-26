@@ -46,7 +46,7 @@ public sealed class MediaSegment
 public sealed class WebmSegmenter : ISegmentFeed, IDisposable
 {
 	/// <summary> The first segment is short so playback starts quickly. </summary>
-	const float FirstSegmentSeconds = 8;
+	const float FirstSegmentSeconds = 4;
 	const float SegmentSeconds = 40;
 
 	/// <summary> Audio only files use short clusters, which is also their seek granularity. </summary>
@@ -326,20 +326,26 @@ public sealed class WebmSegmenter : ISegmentFeed, IDisposable
 		var aStart = audio.ClusterStart( ai );
 		var aEnd = aj < audio.Cues.Count ? audio.ClusterStart( aj ) : audio.SegmentEnd;
 
+#if BIMP_DEV
 		var downloadStart = Trace.On ? Trace.Now : 0;
 		Trace.Mark( TraceId.DownloadBegin, seq );
+#endif
 		var videoTask = video.File.ReadPooledAsync( vStart, vEnd, ct );
 		var audioTask = audio.File.ReadPooledAsync( aStart, aEnd, ct );
 
 		// The downloads sit in pooled buffers (see PooledRange): they go back in the finally, once the mux has written
 		// the file - the video blocks are slices of the buffer until then - or on any failure, a cancelled build included.
 		// The try starts right after the downloads do, so nothing between them can skip giving the buffers back.
+#if BIMP_DEV
 		var workerEntered = false;
+#endif
 		try
 		{
+#if BIMP_DEV
 			MediaProbe.Note( $"seg {seq}: downloading" );
 			Trace.WorkerEnter();
 			workerEntered = true;
+#endif
 
 			// A mass refusal (403) fails both downloads at once: awaiting them one by one orphaned the second task,
 			// which resurfaced later as an unobserved-exception error. Await both, report the first failure.
@@ -357,8 +363,10 @@ public sealed class WebmSegmenter : ISegmentFeed, IDisposable
 			var videoLength = videoTask.Result.Length;
 			var audioBytes = audioTask.Result.Data;
 			var audioLength = audioTask.Result.Length;
+#if BIMP_DEV
 			if ( Trace.On ) Trace.Mark( TraceId.DownloadEnd, videoLength + audioLength, Trace.Now - downloadStart );
 			MediaProbe.Note( $"seg {seq}: downloaded {(videoLength + audioLength) / 1048576.0:0} MB" );
+#endif
 
 			// Parsing the audio and assembling the entries copies megabytes of clusters - done on a worker thread with
 			// the write, so the main thread (and every player's Present()) never waits on it.
@@ -370,7 +378,9 @@ public sealed class WebmSegmenter : ISegmentFeed, IDisposable
 
 			await GameTask.RunInThreadAsync( () =>
 			{
+#if BIMP_DEV
 				var mux = Trace.Begin( TraceId.MuxBegin, TraceId.MuxEnd, "bimp.mux", seq );
+#endif
 				var blocks = WebmMux.ParseBlocks( audioBytes, 0, audioLength );
 				if ( blocks.Count > 0 ) firstBlockTime = blocks[0].Time;
 
@@ -415,14 +425,18 @@ public sealed class WebmSegmenter : ISegmentFeed, IDisposable
 				}
 
 				var tracks = Ebml.Make( Ebml.Tracks, Ebml.Concat( video.TrackEntry, WebmMux.FixMonoOpus( WebmMux.RenumberTrack( audio.TrackEntry, atrack, 0x6A696D6200000000UL | atrack ) ) ) );
+#if BIMP_DEV
 				mux.Dispose();
 
 				using var write = Trace.Begin( TraceId.WriteBegin, TraceId.WriteEnd, null, videoLength + audioLength );
+#endif
 				using var file = FileSystem.Data.OpenWrite( path );
 				WebmMux.Write( file, video.EbmlHeader, video.TimecodeScale, duration, tracks, vtrack, entries, pre );
 			} );
 			ct.ThrowIfCancellationRequested();
+#if BIMP_DEV
 			MediaProbe.Note( $"seg {seq}: written" );
+#endif
 
 			return new MediaSegment
 			{
@@ -436,7 +450,9 @@ public sealed class WebmSegmenter : ISegmentFeed, IDisposable
 		}
 		finally
 		{
+#if BIMP_DEV
 			if ( workerEntered ) Trace.WorkerExit();
+#endif
 			ReturnBuffer( videoTask );
 			ReturnBuffer( audioTask );
 		}
@@ -445,7 +461,9 @@ public sealed class WebmSegmenter : ISegmentFeed, IDisposable
 	/// <summary> Give a download's buffer back, whether the build is done with it or never got that far (see <see cref="PooledRange"/>). </summary>
 	static void ReturnBuffer( Task<PooledRange> download )
 	{
+#if BIMP_DEV
 		Trace.Mark( TraceId.ReturnBuffer );
+#endif
 		if ( download.IsCompletedSuccessfully ) download.Result.Dispose();
 
 		// Still running, or failed: the continuation runs either way (at once if it's already done), and decides from the
@@ -481,7 +499,9 @@ public sealed class WebmSegmenter : ISegmentFeed, IDisposable
 
 		await GameTask.RunInThreadAsync( () =>
 		{
+#if BIMP_DEV
 			var mux = Trace.Begin( TraceId.MuxBegin, TraceId.MuxEnd, "bimp.mux" );
+#endif
 			var blocks = WebmMux.ParseBlocks( data.Data, 0, data.Length );
 			if ( blocks.Count == 0 ) throw new MergeException( "no audio blocks" );
 			firstTime = blocks[0].Time;
@@ -491,9 +511,11 @@ public sealed class WebmSegmenter : ISegmentFeed, IDisposable
 				.ToList();
 
 			var tracks = Ebml.Make( Ebml.Tracks, WebmMux.FixMonoOpus( audio.TrackEntry ) );
+#if BIMP_DEV
 			mux.Dispose();
 
 			using var write = Trace.Begin( TraceId.WriteBegin, TraceId.WriteEnd, null, data.Length );
+#endif
 			using var file = FileSystem.Data.OpenWrite( path );
 			WebmMux.Write( file, audio.EbmlHeader, audio.TimecodeScale, duration, tracks, track, entries, null );
 		} );
@@ -520,7 +542,9 @@ public sealed class WebmSegmenter : ISegmentFeed, IDisposable
 
 	static void Delete( string path )
 	{
+#if BIMP_DEV
 		Trace.Mark( TraceId.FileDelete );
+#endif
 		try
 		{
 			if ( FileSystem.Data.FileExists( path ) ) FileSystem.Data.DeleteFile( path );

@@ -1,3 +1,4 @@
+#if BIMP_DEV
 using System.Diagnostics;
 using System.Text;
 using System.Threading;
@@ -325,3 +326,4 @@ public static class Trace
 		} );
 	}
 }
+#endif

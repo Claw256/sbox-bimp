@@ -1,6 +1,41 @@
-$accent: #3fa9ff;
+// Self-contained Sandbox UI design system tokens & theme mixin (no facepunch.sandbox dependency).
 
-.mediaremote
+$ui-menu-radius: 5px;
+$ui-menu-blur: 6px;
+
+// Dark palette (default, matches Sandbox Theme/Dark.scss)
+$ui-blue: #6891e0;
+$ui-hover-border: #91b4ff;
+$ui-blue-soft: rgba( #91b4ff, 0.14 );
+$ui-selected-bg: #2d5da1;
+$ui-selected-text: #a1e2ff;
+$ui-danger: #e05555;
+$ui-danger-soft: rgba( #e05555, 0.18 );
+$ui-status-text: #e8b85a;
+
+$ui-menu-body: rgba( #191e20, 0.93 );
+$ui-catalog-surface: rgba( #212729, 0.93 );
+$ui-control-bg: #2a3032;
+$ui-input-bg: #191e20;
+$ui-control-border: #465053;
+$ui-control-border-hover: #667275;
+$ui-separator: #384042;
+$ui-row-alt: rgba( 255, 255, 255, 0.025 );
+
+$ui-text-strong: #f1f5f2;
+$ui-text: #dbe1df;
+$ui-text-label: #c2cac7;
+$ui-text-muted: #acb6b2;
+$ui-text-placeholder: #8c9897;
+
+$ui-slider-track: #738084;
+$ui-scroll-track: #191e20;
+$ui-scroll-thumb: #909b9e;
+
+$ui-window-shadow: 0 8px 24px rgba( 0, 0, 0, 0.35 );
+$ui-backdrop: rgba( 0, 0, 0, 0.35 );
+
+@mixin remote-theme
 {
 	position: absolute;
 	left: 0;
@@ -9,14 +44,15 @@ $accent: #3fa9ff;
 	height: 100%;
 	justify-content: center;
 	align-items: center;
-	background-color: rgba( 0, 0, 0, 0.35 );
+	background-color: $ui-backdrop;
 	pointer-events: all;
-	font-family: Poppins;
-	color: white;
+	font-family: "Inter";
+	color: $ui-text;
 
 	i
 	{
-		font-family: "Material Icons";
+		font-family: "Material Symbols Outlined";
+		font-variation-settings: 'FILL' 1, 'wght' 400, 'opsz' 24;
 	}
 
 	.window
@@ -24,114 +60,189 @@ $accent: #3fa9ff;
 		width: 760px;
 		max-height: 90%;
 		flex-direction: column;
-		padding: 24px 28px;
-		border-radius: 16px;
-		background-color: rgba( 14, 17, 23, 0.97 );
-		border: 1px solid rgba( 255, 255, 255, 0.08 );
-		box-shadow: 0 10px 40px rgba( 0, 0, 0, 0.6 );
-		gap: 16px;
+		border-radius: 8px;
+		background-color: $ui-menu-body;
+		backdrop-filter: blur( $ui-menu-blur );
+		border: 1px solid $ui-separator;
+		box-shadow: $ui-window-shadow;
+		overflow: hidden;
 	}
 
 	.header
 	{
 		flex-direction: row;
 		align-items: center;
-		gap: 12px;
+		gap: 10px;
+		padding: 12px 18px;
+		flex-shrink: 0;
+		background-color: $ui-catalog-surface;
+		border-bottom: 1px solid $ui-separator;
+		border-radius: 8px 8px 0 0;
 
 		> i
 		{
-			font-size: 30px;
-			color: $accent;
+			font-size: 22px;
+			color: $ui-blue;
 		}
 
 		.title
 		{
 			flex-grow: 1;
-			font-size: 22px;
+			font-size: 16px;
 			font-weight: 700;
+			color: $ui-text-strong;
 		}
 
 		.close
 		{
-			width: 36px;
-			height: 36px;
-			border-radius: 18px;
+			width: 32px;
+			height: 32px;
+			border-radius: $ui-menu-radius;
+			border: 1px solid transparent;
 			justify-content: center;
 			align-items: center;
+			color: $ui-text-label;
 			cursor: pointer;
-			opacity: 0.7;
+
+			i
+			{
+				font-size: 20px;
+			}
 
 			&:hover
 			{
-				opacity: 1;
-				background-color: rgba( 255, 255, 255, 0.1 );
+				background-color: $ui-blue-soft;
+				border-color: $ui-control-border-hover;
+				color: $ui-text-strong;
+				sound-in: ui.hover;
+			}
+
+			&:active
+			{
+				border-color: $ui-blue;
+				sound-in: ui.select;
 			}
 		}
+	}
+
+	.body
+	{
+		flex-direction: column;
+		padding: 16px 20px;
+		gap: 14px;
+		min-height: 0;
+		flex-shrink: 1;
+		overflow: hidden;
 	}
 
 	.now
 	{
 		flex-direction: column;
 		gap: 4px;
+		flex-shrink: 0;
 
 		.label
 		{
-			font-size: 13px;
+			font-size: 12px;
+			font-weight: 800;
 			text-transform: uppercase;
-			opacity: 0.5;
-			letter-spacing: 1px;
+			letter-spacing: 0.6px;
+			color: $ui-text-muted;
 		}
 
 		.track
 		{
-			font-size: 20px;
-			font-weight: 600;
+			font-size: 18px;
+			font-weight: 700;
+			color: $ui-text-strong;
 
 			&.dim
 			{
-				opacity: 0.5;
+				font-weight: 500;
+				color: $ui-text-muted;
 			}
 		}
 
 		.sub
 		{
 			flex-direction: row;
-			font-size: 14px;
-			opacity: 0.7;
+			font-size: 13px;
+			font-weight: 500;
+			color: $ui-text-label;
 			gap: 16px;
 
 			.time
 			{
 				margin-left: auto;
-				// every digit the same width, so it doesn't jiggle as it counts (Poppins has no tabular digits, Inter does)
-				font-family: Inter;
 				font-variant-numeric: tabular-nums;
+				color: $ui-text-muted;
 			}
 		}
 
 		.status
 		{
-			margin-top: 6px;
-			font-size: 14px;
-			color: #ffcc66;
+			margin-top: 4px;
+			font-size: 13px;
+			font-weight: 500;
+			color: $ui-status-text;
 		}
 
 		.notice
 		{
-			margin-top: 6px;
-			padding: 8px 12px;
-			border-radius: 8px;
-			font-size: 14px;
-			background-color: rgba( 180, 40, 40, 0.85 );
+			margin-top: 4px;
+			padding: 7px 10px;
+			border-radius: $ui-menu-radius;
+			font-size: 13px;
+			font-weight: 500;
+			background-color: $ui-danger-soft;
+			border: 1px solid $ui-danger;
+			color: $ui-text-strong;
+		}
+	}
+
+	SliderControl, .slidercontrol
+	{
+		> .inner > .track
+		{
+			height: 4px;
+			background-color: $ui-slider-track;
+			border-radius: 2px;
+
+			> .track-active
+			{
+				background-color: $ui-blue;
+				border-radius: 2px;
+			}
+
+			> .thumb
+			{
+				width: 15px;
+				height: 15px;
+				background-color: $ui-blue;
+				border: 2px solid white;
+				box-shadow: 0 1px 2px rgba( 0, 0, 0, 0.25 );
+			}
+		}
+
+		&:hover > .inner > .track > .thumb
+		{
+			box-shadow: 0 1px 3px rgba( 0, 0, 0, 0.35 ), 0 0 0 3px $ui-blue-soft;
+		}
+
+		&:active > .inner > .track > .thumb
+		{
+			box-shadow: 0 1px 3px rgba( 0, 0, 0, 0.35 ), 0 0 0 4px $ui-blue-soft;
 		}
 	}
 
 	.seek
 	{
+		flex-shrink: 0;
+
 		&.disabled
 		{
 			pointer-events: none;
-			opacity: 0.5;
+			opacity: 0.45;
 		}
 
 		SliderControl, .slidercontrol
@@ -144,51 +255,88 @@ $accent: #3fa9ff;
 	{
 		flex-direction: row;
 		justify-content: center;
-		gap: 10px;
+		align-items: center;
+		gap: 8px;
+		flex-shrink: 0;
 	}
 
 	.btn
 	{
-		width: 48px;
-		height: 48px;
-		border-radius: 24px;
+		width: 42px;
+		height: 42px;
+		border-radius: $ui-menu-radius;
 		justify-content: center;
 		align-items: center;
-		background-color: rgba( 255, 255, 255, 0.08 );
+		background-color: $ui-control-bg;
+		border: 1px solid $ui-control-border;
+		color: $ui-text;
 		cursor: pointer;
 
 		i
 		{
-			font-size: 28px;
+			font-size: 24px;
+		}
+
+		&:hover
+		{
+			background-color: $ui-blue-soft;
+			border-color: $ui-control-border-hover;
+			color: $ui-text-strong;
+			sound-in: ui.hover;
+		}
+
+		&:active
+		{
+			border-color: $ui-blue;
+			sound-in: ui.select;
 		}
 
 		&.big
 		{
-			width: 60px;
-			height: 60px;
-			border-radius: 30px;
-			background-color: $accent;
+			width: 56px;
+			height: 42px;
+			background-color: $ui-blue;
+			border-color: $ui-blue;
+			color: white;
 
 			i
 			{
-				font-size: 36px;
+				font-size: 28px;
+			}
+
+			&:hover
+			{
+				background-color: $ui-blue;
+				border-color: $ui-hover-border;
+				filter: brightness( 1.08 );
+				color: white;
 			}
 		}
 
 		&.small
 		{
-			width: 36px;
-			height: 36px;
+			width: 32px;
+			height: 32px;
 
 			i
 			{
-				font-size: 20px;
+				font-size: 18px;
 			}
 		}
 
-		&:hover
+		&.toggle.active
 		{
-			background-color: rgba( 63, 169, 255, 0.6 );
+			background-color: $ui-selected-bg;
+			border-color: $ui-blue;
+			color: $ui-selected-text;
+
+			&:hover
+			{
+				background-color: $ui-selected-bg;
+				border-color: $ui-hover-border;
+				color: $ui-selected-text;
+				filter: brightness( 1.08 );
+			}
 		}
 	}
 
@@ -197,50 +345,91 @@ $accent: #3fa9ff;
 		flex-direction: row;
 		align-items: center;
 		gap: 8px;
+		flex-shrink: 0;
 
 		TextEntry, .textentry
 		{
 			flex-grow: 1;
-			height: 44px;
-			padding: 0 14px;
-			border-radius: 8px;
-			font-size: 15px;
-			background-color: rgba( 255, 255, 255, 0.07 );
-			border: 1px solid rgba( 255, 255, 255, 0.12 );
+			height: 36px;
+			padding: 0 10px;
+			border-radius: $ui-menu-radius;
+			font-family: "Inter";
+			font-size: 14px;
+			font-weight: 500;
+			background-color: $ui-input-bg;
+			border: 1px solid $ui-control-border;
+			color: $ui-text;
 			align-items: center;
+
+			.placeholder
+			{
+				opacity: 1;
+				color: $ui-text-placeholder;
+			}
+
+			.content-label
+			{
+				color: $ui-text;
+			}
+
+			&:hover
+			{
+				border-color: $ui-control-border-hover;
+			}
 
 			&:focus
 			{
-				border-color: $accent;
+				border-color: $ui-blue;
 			}
 		}
 
 		.action
 		{
-			height: 44px;
-			padding: 0 14px;
-			border-radius: 8px;
+			height: 36px;
+			padding: 0 12px;
+			border-radius: $ui-menu-radius;
 			align-items: center;
 			gap: 6px;
-			font-size: 15px;
+			font-size: 13px;
 			font-weight: 600;
 			white-space: nowrap;
 			cursor: pointer;
-			background-color: rgba( 255, 255, 255, 0.1 );
+			background-color: $ui-control-bg;
+			border: 1px solid $ui-control-border;
+			color: $ui-text;
 
 			i
 			{
-				font-size: 20px;
-			}
-
-			&.primary
-			{
-				background-color: $accent;
+				font-size: 18px;
 			}
 
 			&:hover
 			{
-				opacity: 0.85;
+				background-color: $ui-blue-soft;
+				border-color: $ui-control-border-hover;
+				color: $ui-text-strong;
+				sound-in: ui.hover;
+			}
+
+			&:active
+			{
+				border-color: $ui-blue;
+				sound-in: ui.select;
+			}
+
+			&.primary
+			{
+				background-color: $ui-blue;
+				border-color: $ui-blue;
+				color: white;
+
+				&:hover
+				{
+					background-color: $ui-blue;
+					border-color: $ui-hover-border;
+					filter: brightness( 1.08 );
+					color: white;
+				}
 			}
 		}
 	}
@@ -250,7 +439,8 @@ $accent: #3fa9ff;
 		flex-direction: row;
 		flex-wrap: wrap; // quality + dub + captions + the view toggle are wider than the window
 		align-items: center;
-		gap: 12px;
+		gap: 10px;
+		flex-shrink: 0;
 
 		.option
 		{
@@ -260,8 +450,8 @@ $accent: #3fa9ff;
 
 			> i
 			{
-				font-size: 20px;
-				opacity: 0.6;
+				font-size: 18px;
+				color: $ui-text-muted;
 			}
 		}
 
@@ -274,7 +464,7 @@ $accent: #3fa9ff;
 			&.disabled
 			{
 				pointer-events: none;
-				opacity: 0.5;
+				opacity: 0.45;
 			}
 
 			.seg
@@ -282,29 +472,45 @@ $accent: #3fa9ff;
 				flex-direction: row;
 				align-items: center;
 				gap: 6px;
-				height: 34px;
-				padding: 0 12px;
-				border-radius: 8px;
-				font-size: 14px;
+				height: 32px;
+				padding: 0 10px;
+				border-radius: $ui-menu-radius;
+				font-size: 13px;
 				font-weight: 600;
-				background-color: rgba( 255, 255, 255, 0.07 );
-				border: 1px solid rgba( 255, 255, 255, 0.12 );
+				background-color: $ui-control-bg;
+				border: 1px solid $ui-control-border;
+				color: $ui-text-label;
 				cursor: pointer;
 
 				i
 				{
-					font-size: 18px;
-				}
-
-				&.active
-				{
-					background-color: rgba( 63, 169, 255, 0.55 );
-					border-color: $accent;
+					font-size: 17px;
 				}
 
 				&:hover
 				{
-					border-color: $accent;
+					background-color: $ui-blue-soft;
+					border-color: $ui-control-border-hover;
+					color: $ui-text-strong;
+					sound-in: ui.hover;
+				}
+
+				&:active
+				{
+					border-color: $ui-blue;
+					sound-in: ui.select;
+				}
+
+				&.active
+				{
+					background-color: $ui-selected-bg;
+					border-color: $ui-selected-bg;
+					color: $ui-selected-text;
+
+					&:hover
+					{
+						border-color: $ui-hover-border;
+					}
 				}
 			}
 		}
@@ -312,31 +518,44 @@ $accent: #3fa9ff;
 		.dropdown
 		{
 			min-width: 150px;
-			height: 34px;
+			height: 32px;
 			padding: 0 10px;
-			border-radius: 8px;
-			font-size: 14px;
+			border-radius: $ui-menu-radius;
+			font-family: "Inter";
+			font-size: 13px;
+			font-weight: 500;
 			align-items: center;
-			background-color: rgba( 255, 255, 255, 0.07 );
-			border: 1px solid rgba( 255, 255, 255, 0.12 );
+			background-color: $ui-control-bg;
+			border: 1px solid $ui-control-border;
+			color: $ui-text;
 			cursor: pointer;
 
 			&:hover
 			{
-				border-color: $accent;
+				background-color: $ui-blue-soft;
+				border-color: $ui-control-border-hover;
+				color: $ui-text-strong;
+				sound-in: ui.hover;
+			}
+
+			&:active
+			{
+				border-color: $ui-blue;
+				sound-in: ui.select;
 			}
 		}
 
 		.audio-track
 		{
-			min-width: 220px;
+			min-width: 210px;
 		}
 
 		.playing-as
 		{
 			margin-left: auto;
 			font-size: 12px;
-			opacity: 0.5;
+			font-weight: 500;
+			color: $ui-text-muted;
 		}
 	}
 
@@ -344,8 +563,15 @@ $accent: #3fa9ff;
 	{
 		align-items: center;
 		gap: 8px;
-		font-size: 15px;
-		opacity: 0.6;
+		font-size: 14px;
+		font-weight: 500;
+		color: $ui-text-muted;
+		flex-shrink: 0;
+
+		i
+		{
+			font-size: 18px;
+		}
 	}
 
 	.queue
@@ -354,40 +580,60 @@ $accent: #3fa9ff;
 		gap: 8px;
 		min-height: 0;
 		flex-shrink: 1;
+		overflow: hidden;
 
 		.queue-header
 		{
 			flex-direction: row;
 			align-items: center;
-			gap: 10px;
-			font-size: 14px;
+			gap: 6px;
+			padding-bottom: 6px;
+			border-bottom: 1px solid $ui-separator;
+			font-size: 13px;
 			font-weight: 600;
+			flex-shrink: 0;
 
 			.tab
 			{
 				flex-direction: row;
+				align-items: center;
 				gap: 6px;
-				padding: 4px 10px;
-				border-radius: 6px;
+				height: 30px;
+				padding: 0 10px;
+				border-radius: $ui-menu-radius;
+				border: 1px solid transparent;
+				color: $ui-text-label;
 				cursor: pointer;
-				opacity: 0.55;
-
-				&.active
-				{
-					opacity: 1;
-					background-color: rgba( 255, 255, 255, 0.08 );
-				}
 
 				&:hover
 				{
-					opacity: 1;
+					background-color: $ui-blue-soft;
+					color: $ui-text-strong;
+					sound-in: ui.hover;
+				}
+
+				&:active
+				{
+					sound-in: ui.select;
+				}
+
+				&.active
+				{
+					background-color: $ui-selected-bg;
+					color: $ui-selected-text;
+
+					.count
+					{
+						color: $ui-selected-text;
+						opacity: 0.8;
+					}
 				}
 			}
 
 			.count
 			{
-				opacity: 0.5;
-				font-weight: 400;
+				color: $ui-text-muted;
+				font-weight: 500;
 			}
 
 			.spacer
@@ -399,33 +645,55 @@ $accent: #3fa9ff;
 		.queue-list
 		{
 			flex-direction: column;
-			max-height: 260px;
+			flex-shrink: 1;
+			min-height: 0;
+			max-height: 240px;
 			overflow-y: scroll;
 			gap: 4px;
+			scrollbar-width: 10px;
+			scrollbar-color: $ui-scroll-thumb $ui-scroll-track;
+
+			> scrollbar
+			{
+				border-radius: 0;
+
+				> .thumb
+				{
+					border-radius: 0 !important;
+
+					&:hover
+					{
+						filter: brightness( 1.25 );
+					}
+				}
+			}
 		}
 
 		.empty
 		{
-			font-size: 14px;
-			opacity: 0.4;
-			padding: 8px 0;
+			font-size: 13px;
+			font-weight: 500;
+			color: $ui-text-muted;
+			padding: 8px 2px;
 		}
 
 		.queue-item
 		{
 			flex-direction: row;
 			align-items: center;
-			gap: 12px;
-			padding: 8px 10px;
-			border-radius: 8px;
-			background-color: rgba( 255, 255, 255, 0.04 );
+			gap: 10px;
+			padding: 7px 10px;
+			border-radius: $ui-menu-radius;
+			background-color: $ui-row-alt;
+			border: 1px solid $ui-separator;
 			flex-shrink: 0;
 
 			.num
 			{
 				width: 22px;
-				font-size: 14px;
-				opacity: 0.5;
+				font-size: 13px;
+				font-weight: 600;
+				color: $ui-text-muted;
 			}
 
 			.info
@@ -436,7 +704,9 @@ $accent: #3fa9ff;
 
 				.name
 				{
-					font-size: 15px;
+					font-size: 14px;
+					font-weight: 500;
+					color: $ui-text-strong;
 					white-space: nowrap;
 					text-overflow: ellipsis;
 					overflow: hidden;
@@ -445,26 +715,36 @@ $accent: #3fa9ff;
 				.by
 				{
 					font-size: 12px;
-					opacity: 0.5;
+					color: $ui-text-muted;
+					white-space: nowrap;
+					text-overflow: ellipsis;
+					overflow: hidden;
 				}
 			}
 
 			.dur
 			{
-				font-size: 13px;
-				opacity: 0.6;
+				font-size: 12px;
+				font-weight: 500;
+				font-variant-numeric: tabular-nums;
+				color: $ui-text-muted;
 			}
 		}
 	}
 
 	.small-btn
 	{
-		padding: 4px 10px;
-		border-radius: 6px;
-		font-size: 13px;
+		height: 28px;
+		padding: 0 8px;
+		border-radius: $ui-menu-radius;
+		font-size: 12px;
+		font-weight: 600;
 		cursor: pointer;
 		align-items: center;
-		background-color: rgba( 255, 255, 255, 0.08 );
+		justify-content: center;
+		background-color: $ui-control-bg;
+		border: 1px solid $ui-control-border;
+		color: $ui-text-label;
 
 		i
 		{
@@ -473,46 +753,61 @@ $accent: #3fa9ff;
 
 		&:hover
 		{
-			background-color: rgba( 220, 60, 60, 0.7 );
+			background-color: $ui-danger;
+			border-color: $ui-danger;
+			color: white;
+			sound-in: ui.hover;
+		}
+
+		&:active
+		{
+			sound-in: ui.select;
 		}
 
 		// play / queue again, not remove
 		&.go:hover
 		{
-			background-color: rgba( 63, 169, 255, 0.6 );
+			background-color: $ui-blue-soft;
+			border-color: $ui-control-border-hover;
+			color: $ui-text-strong;
 		}
 	}
 
-	// controller: the highlighted control (see PadNavigation) - the same ring and glow on everything. The ring is a
-	// shadow, not a border, so nothing changes size (a border made the whole window shift at every move). Round
-	// buttons keep their own corners; the rest get rounded ones
+	// controller: the highlighted control (see PadNavigation) - crisp ring via shadow so nothing shifts size
 	.pad-focus
 	{
-		box-shadow: 0 0 0 2px $accent, 0 0 14px rgba( 63, 169, 255, 0.7 );
-		background-color: rgba( 63, 169, 255, 0.3 );
+		box-shadow: 0 0 0 2px $ui-blue;
+		background-color: $ui-blue-soft;
 	}
 
-	.dropdown.pad-focus, .seek.pad-focus, .volume.pad-focus, .tab.pad-focus, .small-btn.pad-focus, .seg.pad-focus
+	.dropdown.pad-focus, .seek.pad-focus, .volume.pad-focus, .tab.pad-focus, .small-btn.pad-focus, .seg.pad-focus, .btn.pad-focus, .close.pad-focus
 	{
-		border-radius: 8px;
+		border-radius: $ui-menu-radius;
 	}
 
 	// the play button is already filled with the accent
 	.btn.big.pad-focus
 	{
-		background-color: $accent;
+		background-color: $ui-blue;
+	}
+
+	.btn.toggle.active.pad-focus
+	{
+		background-color: $ui-selected-bg;
 	}
 
 	.pad-note
 	{
 		align-items: center;
 		gap: 8px;
-		font-size: 15px;
-		opacity: 0.6;
+		font-size: 14px;
+		font-weight: 500;
+		color: $ui-text-muted;
+		flex-shrink: 0;
 
 		i
 		{
-			font-size: 20px;
+			font-size: 18px;
 		}
 	}
 
@@ -520,28 +815,48 @@ $accent: #3fa9ff;
 	{
 		flex-direction: row;
 		align-items: center;
-		gap: 12px;
-		padding-top: 8px;
-		border-top: 1px solid rgba( 255, 255, 255, 0.08 );
+		gap: 10px;
+		padding: 10px 18px;
+		flex-shrink: 0;
+		background-color: $ui-catalog-surface;
+		border-top: 1px solid $ui-separator;
+		border-radius: 0 0 8px 8px;
+
+		.btn.small
+		{
+			flex-shrink: 0;
+		}
 
 		.volume
 		{
-			width: 220px;
+			width: 200px;
+			flex-shrink: 0;
 		}
 
 		// 3D / 2D audio toggle: an icon and a label, so it reads as a mode rather than a mystery button
-		.audio-mode
+		.btn.small.audio-mode
 		{
 			width: auto;
-			padding: 0 12px;
-			gap: 6px;
-			border-radius: 18px;
-			font-size: 13px;
+			min-width: 56px;
+			padding: 0 10px;
+			gap: 5px;
+			flex-shrink: 0;
+			white-space: nowrap;
+			flex-direction: row;
+			border-radius: $ui-menu-radius;
+			font-size: 12px;
 			font-weight: 600;
 
 			&.flat
 			{
-				background-color: rgba( 63, 169, 255, 0.35 );
+				background-color: $ui-selected-bg;
+				border-color: $ui-selected-bg;
+				color: $ui-selected-text;
+
+				&:hover
+				{
+					border-color: $ui-hover-border;
+				}
 			}
 		}
 
@@ -550,10 +865,13 @@ $accent: #3fa9ff;
 			margin-left: auto;
 			flex-direction: row;
 			align-items: center;
-			gap: 6px;
-			font-size: 13px;
-			opacity: 0.65;
+			gap: 5px;
+			font-size: 12px;
+			font-weight: 500;
+			color: $ui-text-muted;
 			white-space: nowrap;
+			flex-shrink: 1;
+			overflow: hidden;
 
 			.inputglyph
 			{
@@ -561,4 +879,46 @@ $accent: #3fa9ff;
 			}
 		}
 	}
+}
+
+.mediaremote
+{
+	@include remote-theme;
+}
+
+// Light palette (matches Sandbox Theme/Light.scss)
+$ui-blue: #3e83eb;
+$ui-hover-border: rgba( #3e83eb, 0.68 );
+$ui-blue-soft: rgba( #3e83eb, 0.14 );
+$ui-selected-bg: #2967ba;
+$ui-selected-text: white;
+$ui-danger: #d04040;
+$ui-danger-soft: rgba( #d04040, 0.14 );
+$ui-status-text: #a86b00;
+
+$ui-menu-body: rgba( 222, 229, 235, 0.94 );
+$ui-catalog-surface: rgba( 246, 248, 250, 0.94 );
+$ui-control-bg: #f3f3f3;
+$ui-input-bg: rgba( 255, 255, 255, 0.96 );
+$ui-control-border: #989898;
+$ui-control-border-hover: #6f6f6f;
+$ui-separator: rgba( 0, 0, 0, 0.12 );
+$ui-row-alt: rgba( 0, 0, 0, 0.05 );
+
+$ui-text-strong: #444444;
+$ui-text: #555555;
+$ui-text-label: #666666;
+$ui-text-muted: #777777;
+$ui-text-placeholder: #a8a8a8;
+
+$ui-slider-track: rgba( #8a8a8a, 0.5 );
+$ui-scroll-track: #d0d0d0;
+$ui-scroll-thumb: #9b9b9b;
+
+$ui-window-shadow: 0 8px 24px rgba( 0, 0, 0, 0.18 );
+$ui-backdrop: rgba( 0, 0, 0, 0.2 );
+
+.mediaremote.bimp-light
+{
+	@include remote-theme;
 }

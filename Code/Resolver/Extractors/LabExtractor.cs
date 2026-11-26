@@ -1,3 +1,4 @@
+#if BIMP_DEV
 using System.Threading;
 
 namespace Bimp.Resolver.Extractors;
@@ -33,3 +34,4 @@ public sealed class LabExtractor : IExtractor
 		return new StreamPlan { Kind = request.AudioOnly ? StreamKind.Audio : StreamKind.Merge, Video = request.AudioOnly ? null : await File( "v" ), Audio = await File( "a" ) };
 	}
 }
+#endif

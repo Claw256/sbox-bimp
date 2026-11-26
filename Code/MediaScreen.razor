@@ -105,6 +105,11 @@
 					}
 					<div class="btn next @AimedClass( "next" )" onclick="@Next"><i>skip_next</i></div>
 					<div class="btn stop @AimedClass( "stop" )" onclick="@Stop"><i>stop</i></div>
+					@if ( !Player.IsLive )
+					{
+						<div class="btn toggle loop @(Player.Loop ? "active" : "") @AimedClass( "loop" )" onclick="@ToggleLoop" tooltip="@(Player.Loop ? "Loop: On" : "Loop: Off")"><i>repeat_one</i></div>
+					}
+					<div class="btn toggle autoplay @(Player.AutoPlayNext ? "active" : "") @AimedClass( "autoplay" )" onclick="@ToggleAutoPlay" tooltip="@(Player.AutoPlayNext ? "Auto-play next: On" : "Auto-play next: Off")"><i>playlist_play</i></div>
 				}
 				<div class="spacer"></div>
 				@if ( Player.Queue.Count > 0 )
@@ -426,9 +431,11 @@
 		return trace.Run().Hit;
 	}
 
+#if BIMP_DEV
 	/// <summary> For probes: why the controls are (or aren't) showing. </summary>
 	internal string DescribeControls() => $"looked={IsLookedAt} visible={ControlsVisible} aimed={AimedControl ?? "-"} sinceActivity={(float)sinceActivity:0.0} sinceChanged={(float)sinceChanged:0.0} paused={Player?.Paused} mouseActive={Mouse.Active} mouse={Mouse.Position:0} controller={Input.UsingController} virtualCursor={Input.EnableVirtualCursor} root=[{Panel?.Classes}] osd=" +
 		string.Join( ", ", Panel?.Descendants.Where( p => p.HasClass( "osd" ) || p.HasClass( "meta" ) || p.HasClass( "title" ) || p.HasClass( "time" ) ).Select( p => $"{p.ElementName}.{string.Join( ".", p.Class )} opacity {p.ComputedStyle?.Opacity}" ) ?? Enumerable.Empty<string>() );
+#endif
 
 	void Activity()
 	{
@@ -443,11 +450,11 @@
 
 	/// <summary>
 	/// The control under the local player's crosshair, if the controls are showing:
-	/// "back", "playpause", "forward", "next", "stop" or "progress". Null otherwise.
+	/// "back", "playpause", "forward", "next", "stop", "loop", "autoplay" or "progress". Null otherwise.
 	/// </summary>
 	public string AimedControl { get; private set; }
 
-	static readonly string[] ControlNames = { "back", "playpause", "forward", "next", "stop", "progress" };
+	static readonly string[] ControlNames = { "back", "playpause", "forward", "next", "stop", "loop", "autoplay", "progress" };
 
 	string AimedClass( string name ) => AimedControl == name ? "aimed" : "";
 
@@ -497,6 +504,8 @@
 		"forward" => $"Forward {SeekStep:0}s",
 		"next" => "Next",
 		"stop" => "Stop",
+		"loop" => Player?.Loop == true ? "Loop: On" : "Loop: Off",
+		"autoplay" => Player?.AutoPlayNext == true ? "Auto-play: On" : "Auto-play: Off",
 		"progress" => "Seek here",
 		_ => null,
 	};
@@ -562,6 +571,8 @@
 			case "forward": SeekForward(); break;
 			case "next": Next(); break;
 			case "stop": Stop(); break;
+			case "loop": ToggleLoop(); break;
+			case "autoplay": ToggleAutoPlay(); break;
 			case "progress":
 				Activity();
 				if ( Player.CanLocalControl && Player.MediaDuration > 0 )
@@ -664,6 +675,22 @@
 		Player.RequestStop();
 	}
 
+	void ToggleLoop()
+	{
+		if ( !CanAct() || Player.IsLive ) return;
+		var next = !Player.Loop;
+		Flash( "repeat_one", next ? "Loop on" : "Loop off" );
+		Player.RequestSetLoop( next );
+	}
+
+	void ToggleAutoPlay()
+	{
+		if ( !CanAct() ) return;
+		var next = !Player.AutoPlayNext;
+		Flash( "playlist_play", next ? "Auto-play on" : "Auto-play off" );
+		Player.RequestSetAutoPlayNext( next );
+	}
+
 	void Flash( string icon, string text = null )
 	{
 		FlashIcon = icon;
@@ -698,7 +725,7 @@
 		return HashCode.Combine(
 			HashCode.Combine( Player.PlayId, Player.HasMedia, Player.Title, Player.Paused, Player.Status, Player.LocalNotice, Player.Queue.Count ),
 			HashCode.Combine( (int)Player.CurrentTime, Player.MediaDuration, Player.Backend?.Loaded, Player.Backend?.HasVideo, Player.CanLocalControl, RootClass, Player.AudioOnly ),
-			HashCode.Combine( FlashIcon, flashId, AimedControl, UseAction, CaptionText )
+			HashCode.Combine( FlashIcon, flashId, AimedControl, UseAction, CaptionText, Player.Loop, Player.AutoPlayNext )
 		);
 	}
 }

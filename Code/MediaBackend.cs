@@ -44,6 +44,10 @@ public sealed class MediaBackend : IDisposable
 	string localDirectory;
 	readonly System.Threading.CancellationTokenSource cts = new();
 
+	/// <summary> Downloaded media-time span for YouTube audio-only (<see cref="StartAudioFile"/>). </summary>
+	float audioSegmentStart;
+	float audioSegmentEnd;
+
 	/// <summary>
 	/// For streams that were started at an offset and whose clock starts at 0 - this is the offset.
 	/// </summary>
@@ -427,6 +431,8 @@ public sealed class MediaBackend : IDisposable
 		{
 			var segment = await segmenter.GetAsync( 0 );
 			if ( disposed || segment is null ) return;
+			audioSegmentStart = segment.Start;
+			audioSegmentEnd = segment.End;
 			music = MusicPlayer.Play( FileSystem.Data, segment.Path );
 			music.OnFinished += () => Finished = true;
 		}
@@ -467,7 +473,7 @@ public sealed class MediaBackend : IDisposable
 			}
 		}
 
-		if ( !firstSegmentTimed && ((ISegmentFeed)segmenter ?? (live?.Segmenter is { IsLive: false } vod ? vod : null))?.TryGet( 0 ) is not null )
+		if ( !firstSegmentTimed && !audioOnly && segments is not null && ((ISegmentFeed)segmenter ?? (live?.Segmenter is { IsLive: false } vod ? vod : null))?.TryGet( 0 ) is not null )
 		{
 			firstSegmentTimed = true;
 			firstSegmentSeconds = Math.Clamp( firstSegmentSeconds * 0.5f + sinceSegmenter * 0.5f, 0.3f, 10.0f );
@@ -476,10 +482,14 @@ public sealed class MediaBackend : IDisposable
 		segments?.Update();
 		if ( video is not null )
 		{
+#if BIMP_DEV
 			var presentStart = System.Diagnostics.Stopwatch.GetTimestamp();
 			using ( Trace.Begin( TraceId.PresentBegin, TraceId.PresentEnd, null, -1 ) )
 				video.Present();
 			MediaProbe.PresentTook( System.Diagnostics.Stopwatch.GetElapsedTime( presentStart ).TotalMilliseconds, "direct", 0 );
+#else
+			video.Present();
+#endif
 		}
 
 		if ( live is not null && segments is not null )
@@ -513,7 +523,9 @@ public sealed class MediaBackend : IDisposable
 
 		requestedPaused = paused;
 		sincePauseRequest = 0;
+#if BIMP_DEV
 		MediaProbe.Note( paused ? "native Pause()" : "native Resume()" );
+#endif
 
 		segments?.SetPaused( paused );
 
@@ -527,12 +539,35 @@ public sealed class MediaBackend : IDisposable
 	}
 
 	/// <summary>
+	/// Can this backend seek natively to <paramref name="mediaTime"/> without reloading?
+	/// </summary>
+	public bool CanNativeSeek( float mediaTime )
+	{
+		if ( music is not null )
+		{
+			if ( segmenter is not null )
+				return mediaTime >= audioSegmentStart && (audioSegmentEnd <= 0 || mediaTime < audioSegmentEnd - 0.5f);
+			return true;
+		}
+
+		if ( segments is not null )
+			return segments.CanNativeSeek( mediaTime );
+
+		if ( video is not null )
+			return true;
+
+		return false;
+	}
+
+	/// <summary>
 	/// Seek to a position within the media (not accounting for <see cref="TimeOffset"/> - pass media time).
 	/// </summary>
 	public void Seek( float mediaTime )
 	{
 		var local = MathF.Max( 0, mediaTime - TimeOffset );
+#if BIMP_DEV
 		MediaProbe.Note( $"native Seek({local:0.000}) from {PlaybackTime:0.000}" );
+#endif
 		segments?.Seek( local );
 		video?.Seek( local );
 		music?.Seek( local );

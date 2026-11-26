@@ -219,7 +219,9 @@ public sealed class SegmentPlayer : IDisposable
 
 		var p = current.Player;
 		var seg = current.Segment;
+#if BIMP_DEV
 		if ( Trace.On && p is not null ) Trace.Mark( TraceId.PlaybackTime, seg.Seq, (long)(p.PlaybackTime * 1000) );
+#endif
 
 		// A player started fresh delivers its first frame ~0.25s after Play(), and one that was paused takes ~1s
 		// after Resume() - so start the next segment just in time (hidden, silent, presented so it runs),
@@ -239,7 +241,9 @@ public sealed class SegmentPlayer : IDisposable
 				next.Primed = true;
 				var latency = (float)next.SinceOpened;
 				startLatency = startLatency <= 0 ? latency : startLatency * 0.7f + latency * 0.3f;
+#if BIMP_DEV
 				MediaProbe.Note( $"seg {next.Segment.Seq} first frame {latency * 1000:0}ms after opening (avg {startLatency * 1000:0}ms), current at {p?.PlaybackTime:0.000}/{seg.End:0.000}" );
+#endif
 			}
 		}
 
@@ -267,8 +271,10 @@ public sealed class SegmentPlayer : IDisposable
 			// keep the two clocks in step (see leadCorrection)
 			if ( ClockLeadOnly ) clockLead = Math.Clamp( clockLead - ahead * 0.7f, 0.0f, 1.0f );
 			else if ( !JustInTime ) leadCorrection = Math.Clamp( leadCorrection - ahead * 0.7f, -0.2f, 0.2f );
+#if BIMP_DEV
 			MediaProbe.Note( $"swap {seg.Seq}->{next.Segment.Seq} at {p?.PlaybackTime:0.000}/{seg.End:0.000} (overlap {seg.Overlap * 1000:0}ms), next ahead by {ahead * 1000:0}ms, lead now {StartLead * 1000:0}ms" );
 			Trace.Mark( TraceId.SegSwap, next.Segment.Seq );
+#endif
 			next.Preload = false;
 			ApplyAudio( next );
 
@@ -293,10 +299,14 @@ public sealed class SegmentPlayer : IDisposable
 	void TimedPresent( Slot slot, string role )
 	{
 		if ( slot?.Player is null ) return;
+#if BIMP_DEV
 		var t = System.Diagnostics.Stopwatch.GetTimestamp();
 		using ( Trace.Begin( TraceId.PresentBegin, TraceId.PresentEnd, null, slot.Segment.Seq ) )
 			slot.Player.Present();
 		MediaProbe.PresentTook( System.Diagnostics.Stopwatch.GetElapsedTime( t ).TotalMilliseconds, role, slot.Segment.Seq );
+#else
+		slot.Player.Present();
+#endif
 	}
 
 	/// <summary>
@@ -322,8 +332,10 @@ public sealed class SegmentPlayer : IDisposable
 
 	Slot Open( MediaSegment segment, bool preload = false )
 	{
+#if BIMP_DEV
 		MediaProbe.Note( $"open seg {segment.Seq} ({segment.Start:0.00}-{segment.End:0.00}){(preload ? " (preload)" : "")}" );
 		Trace.Mark( TraceId.SegOpen, segment.Seq );
+#endif
 		var slot = new Slot { Segment = segment, SinceOpened = 0, Preload = preload };
 		try
 		{
@@ -337,13 +349,19 @@ public sealed class SegmentPlayer : IDisposable
 			{
 				slot.Steady = slot.FirstFrame && slot.SinceFrame < SettleInterval ? slot.Steady + 1 : 0;
 				slot.SinceFrame = 0;
+#if BIMP_DEV
 				if ( !slot.FirstFrame ) Trace.Mark( TraceId.SegFirstFrame, segment.Seq );
+#endif
 				slot.FirstFrame = true;
 			}, $"seg {segment.Seq}", holdWhileInactive: preload );
+#if BIMP_DEV
 			var playTimer = System.Diagnostics.Stopwatch.StartNew();
 			player.Play( FileSystem.Data, segment.Path );
 			Trace.Mark( TraceId.SegPlay, segment.Seq, playTimer.ElapsedTicks );
 			MediaProbe.Note( $"Play() seg {segment.Seq} took {playTimer.Elapsed.TotalMilliseconds:0.0}ms" );
+#else
+			player.Play( FileSystem.Data, segment.Path );
+#endif
 		}
 		catch ( Exception e )
 		{
@@ -355,11 +373,16 @@ public sealed class SegmentPlayer : IDisposable
 	void Close( Slot slot )
 	{
 		if ( slot?.Player is null ) return;
+#if BIMP_DEV
 		Trace.Mark( TraceId.SegClose, slot.Segment.Seq );
 		var timer = System.Diagnostics.Stopwatch.StartNew();
 		sink.Detach( slot.Player );
 		slot.Player.Dispose();
 		MediaProbe.Note( $"close seg {slot.Segment.Seq} took {timer.Elapsed.TotalMilliseconds:0.0}ms" );
+#else
+		sink.Detach( slot.Player );
+		slot.Player.Dispose();
+#endif
 	}
 
 	void CloseFading()
@@ -389,13 +412,34 @@ public sealed class SegmentPlayer : IDisposable
 	}
 
 	/// <summary>
-	/// A short hop within the current segment (landing exactly on the synced time after opening).
-	/// Anything further is done by opening a new segmenter at the time.
+	/// Can we seek natively within the already-downloaded current segment?
+	/// Only backward seeks (mediaTime &lt;= Time) are safe: the engine's VideoPlayer decodes forward sequentially.
+	/// </summary>
+	public bool CanNativeSeek( float mediaTime )
+		=> current?.Player is not null
+			&& current.Loaded
+			&& !feed.IsLive
+			&& mediaTime >= current.Segment.StreamStart + current.Segment.Start
+			&& mediaTime <= Time;
+
+	/// <summary>
+	/// A short hop or backward seek within the current segment.
+	/// Anything outside it (or forward) is done by opening a new segmenter at the target time.
 	/// </summary>
 	public void Seek( float time )
 	{
 		var seg = current?.Segment;
 		if ( seg is null ) return;
+
+		// Cancel any preloaded next segment or fading player so an imminent swap doesn't fire after seeking back
+		if ( next is not null )
+		{
+			Close( next );
+			next = null;
+		}
+		CloseFading();
+
+		current.Finished = false;
 		current.Player?.Seek( Math.Clamp( time - (float)seg.StreamStart, seg.Start, seg.End ) );
 		Finished = false;
 	}

@@ -1,3 +1,4 @@
+#if BIMP_DEV
 using System.IO;
 using System.Text;
 using Bimp.Resolver.Live;
@@ -362,3 +363,4 @@ public static class LatencyLab
 		bmp.Dispose();
 	}
 }
+#endif

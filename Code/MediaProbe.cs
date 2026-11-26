@@ -1,3 +1,4 @@
+#if BIMP_DEV
 using System.Text;
 
 namespace Bimp;
@@ -802,3 +803,4 @@ public static class MediaProbe
 		}
 	}
 }
+#endif

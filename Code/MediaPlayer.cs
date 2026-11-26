@@ -41,9 +41,14 @@ public sealed class MediaPlayer : Component
 	[Property, Group( "Queue" ), Range( 1, 200 )] public int MaxQueue { get; set; } = 30;
 
 	/// <summary>
-	/// Replay the current item when it ends and the queue is empty.
+	/// Replay the current item when it ends.
 	/// </summary>
-	[Property, Group( "Queue" )] public bool Loop { get; set; }
+	[Property, Group( "Queue" ), Sync( SyncFlags.FromHost )] public bool Loop { get; set; }
+
+	/// <summary>
+	/// Automatically advance to the next queued item when the current one finishes.
+	/// </summary>
+	[Property, Group( "Queue" ), Sync( SyncFlags.FromHost )] public bool AutoPlayNext { get; set; } = true;
 
 	/// <summary>
 	/// Played by the host when the scene starts.
@@ -74,6 +79,13 @@ public sealed class MediaPlayer : Component
 	/// it was down to 22% three metres away and 4% at twelve.
 	/// </summary>
 	public static readonly Curve AudioFalloff = new( new( 0, 1 ), new( 0.15f, 0.92f ), new( 0.45f, 0.55f ), new( 0.75f, 0.2f ), new( 1, 0 ) );
+
+	/// <summary>
+	/// Slight volume and radius boost applied only in 3D audio mode (<see cref="EffectiveSpatial"/>),
+	/// compensating for spatialization attenuation without changing 2D playback.
+	/// </summary>
+	public const float SpatialVolumeBoost = 1.25f;
+	public const float SpatialDistanceScale = 1.25f;
 
 	/// <summary> 3D for this player: the player's own setting, unless they've turned 3D audio off (bimp_spatial). </summary>
 	public bool EffectiveSpatial => Spatial && MediaSettings.SpatialAudio;
@@ -399,24 +411,32 @@ public sealed class MediaPlayer : Component
 
 	protected override void OnUpdate()
 	{
+#if BIMP_DEV
 		Trace.Frame();
+#endif
 
 		if ( IsAuthority )
 			UpdateAuthority();
 
 		if ( !Application.IsDedicatedServer )
 		{
+#if BIMP_DEV
 			using ( Trace.Begin( TraceId.UpdatePlaybackBegin, TraceId.UpdatePlaybackEnd ) )
 				UpdatePlayback();
+#else
+			UpdatePlayback();
+#endif
 			UpdateCaptions();
 			RecentLinks.Saw( this );
 		}
 
+#if BIMP_DEV
 		MediaProbe.PresentFile();
 		LatencyLab.Tick();
 		MediaProbe.SampleLatency( this );
 		if ( MediaProbe.IsRecording( this ) )
 			MediaProbe.Sample( this );
+#endif
 
 		if ( LocalNotice is not null && sinceNotice > 6 )
 			LocalNotice = null;
@@ -505,6 +525,20 @@ public sealed class MediaPlayer : Component
 	{
 		if ( !CanControl( Rpc.Caller ) ) { Deny( Rpc.Caller, "You don't have permission to control this player." ); return; }
 		SetAudioView( audio );
+	}
+
+	[Rpc.Host]
+	public void RequestSetLoop( bool loop )
+	{
+		if ( !CanControl( Rpc.Caller ) ) { Deny( Rpc.Caller, "You don't have permission to control this player." ); return; }
+		Loop = loop;
+	}
+
+	[Rpc.Host]
+	public void RequestSetAutoPlayNext( bool autoPlay )
+	{
+		if ( !CanControl( Rpc.Caller ) ) { Deny( Rpc.Caller, "You don't have permission to control this player." ); return; }
+		AutoPlayNext = autoPlay;
 	}
 
 	[Rpc.Host]
@@ -863,17 +897,17 @@ public sealed class MediaPlayer : Component
 
 	void OnMediaEnded()
 	{
-		if ( Queue.Count > 0 )
-		{
-			PlayNext();
-			return;
-		}
-
 		if ( Loop )
 		{
 			Paused = false;
 			StartTime = Time.NowDouble;
 			PlayId++; // force everyone to reload, the decoder has stopped
+			return;
+		}
+
+		if ( AutoPlayNext && Queue.Count > 0 )
+		{
+			PlayNext();
 			return;
 		}
 
@@ -969,9 +1003,19 @@ public sealed class MediaPlayer : Component
 			ShowNotice( Backend.Warning );
 		}
 
+		var spatial = EffectiveSpatial;
 		var volume = Volume * MediaSettings.EffectiveVolume;
-		if ( FlatWithDistance ) volume *= DistanceFade( Sound.Listener.Position );
-		Backend.SetAudio( SoundPositionFor( Sound.Listener.Position ), EffectiveSpatial, volume, ScaledAudioDistance );
+		var distance = ScaledAudioDistance;
+		if ( spatial )
+		{
+			volume *= SpatialVolumeBoost;
+			distance *= SpatialDistanceScale;
+		}
+		else if ( FlatWithDistance )
+		{
+			volume *= DistanceFade( Sound.Listener.Position );
+		}
+		Backend.SetAudio( SoundPositionFor( Sound.Listener.Position ), spatial, volume, distance );
 
 		if ( Backend.Error is not null )
 		{
@@ -991,6 +1035,13 @@ public sealed class MediaPlayer : Component
 
 		if ( !Backend.Loaded )
 		{
+			// A newer seek arrived while the previous target was still downloading: cancel the stale download and fetch the new target immediately
+			if ( SeekByReload && !IsLive && appliedSeekId != SeekId )
+			{
+				ReloadBackend();
+				return;
+			}
+
 			if ( Backend.SinceCreated > 20 && LocalNotice is null )
 				ShowNotice( "This is taking a while to load..." );
 			return;
@@ -1138,33 +1189,47 @@ public sealed class MediaPlayer : Component
 		// which the engine's player gets through in a blink.
 		if ( initialSeekPending )
 		{
-			// The loaded event can come a frame or two before the player's clock reports the segment's position
-			// (it reads 0) - wait for it, or we'd skip the hop and sit a second behind
-			if ( SeekByReload && absDrift >= 15.0f && Backend.SinceCreated < 10.0f ) return;
-
-			initialSeekPending = false;
-			appliedSeekId = SeekId;
-			// Merged media started at a keyframe just behind the synced time (or waited for the next one): it keeps that
-			// small lag rather than seeking forward, which means decoding everything in between while the sound runs
-			// on - at 4K the picture then crawled behind for seconds (see MediaBackend.StartNative).
-			MediaProbe.Note( $"initial landing: drift {drift * 1000:0}ms" );
-			var tolerance = SeekByReload ? MergedLandingTolerance : 0.25f;
-			if ( absDrift > tolerance && (!SeekByReload || absDrift < 15.0f) )
+			// A new explicit seek arrived while initial landing was pending: handle it immediately instead of waiting on the 10s guard
+			if ( appliedSeekId != SeekId )
 			{
-				// Landed further behind than planned (a slow load): open again, now planned with the real load time,
-				// rather than seek forward. Once per play or seek, so a load that's always slow can't loop.
-				if ( SeekByReload && drift < 0 && landingReloadFor != (PlayId, SeekId) )
-				{
-					landingReloadFor = (PlayId, SeekId);
-					MediaProbe.Note( "landed too far behind: reopening" );
-					ReloadBackend();
-					return;
-				}
-
-				Backend.Seek( expected );
-				sinceCorrection = 0;
+				initialSeekPending = false;
 			}
-			return;
+			else
+			{
+				var canNativeAudioSeek = Backend.IsAudioOnly && Backend.CanNativeSeek( expected );
+
+				// The loaded event can come a frame or two before the player's clock reports the segment's position
+				// (it reads 0) - wait for it, or we'd skip the hop and sit a second behind
+				if ( SeekByReload && !canNativeAudioSeek && absDrift >= 15.0f && Backend.SinceCreated < 10.0f ) return;
+
+				initialSeekPending = false;
+				appliedSeekId = SeekId;
+				// Merged media started at a keyframe just behind the synced time (or waited for the next one): it keeps that
+				// small lag rather than seeking forward, which means decoding everything in between while the sound runs
+				// on - at 4K the picture then crawled behind for seconds (see MediaBackend.StartNative).
+#if BIMP_DEV
+				MediaProbe.Note( $"initial landing: drift {drift * 1000:0}ms" );
+#endif
+				var tolerance = SeekByReload ? MergedLandingTolerance : 0.25f;
+				if ( absDrift > tolerance && (!SeekByReload || canNativeAudioSeek || absDrift < 15.0f) )
+				{
+					// Landed further behind than planned (a slow load): open again, now planned with the real load time,
+					// rather than seek forward. Once per play or seek, so a load that's always slow can't loop.
+					if ( SeekByReload && !canNativeAudioSeek && drift < 0 && landingReloadFor != (PlayId, SeekId) )
+					{
+						landingReloadFor = (PlayId, SeekId);
+#if BIMP_DEV
+						MediaProbe.Note( "landed too far behind: reopening" );
+#endif
+						ReloadBackend();
+						return;
+					}
+
+					Backend.Seek( expected );
+					sinceCorrection = 0;
+				}
+				return;
+			}
 		}
 
 		// Someone seeked (button / progress bar): apply it now, not as drift after a cooldown
@@ -1177,7 +1242,7 @@ public sealed class MediaPlayer : Component
 		var drifted = absDrift >= threshold && sinceCorrection >= 3.0f;
 		if ( !(explicitSeek && absDrift > 0.25f) && !drifted ) return;
 
-		if ( SeekByReload )
+		if ( SeekByReload && !Backend.CanNativeSeek( expected ) )
 		{
 			// ROOT CAUSE of "it keeps skipping forward frames": the engine's player can't seek forward in a
 			// stream. Seek() jumps its clock but it keeps reading and decoding sequentially from where it was,
@@ -1189,7 +1254,7 @@ public sealed class MediaPlayer : Component
 			return;
 		}
 
-		// Direct files: the native seek (fine for backward seeks and short hops)
+		// Direct files, YouTube audio-only within its downloaded span, or backward seeks within the current video segment
 		Backend.Seek( expected );
 		sinceCorrection = 0;
 	}

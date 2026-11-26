@@ -18,10 +18,11 @@ public static class ExtractorRegistry
 		new XExtractor(),
 		new ArchiveExtractor(),
 		new BandcampExtractor(),
-		new DailymotionExtractor(),
 		new HlsExtractor(), // any .m3u8 link
 		new DashExtractor(), // any .mpd link
+#if BIMP_DEV
 		new LabExtractor(), // [probe] loopback test media
+#endif
 	};
 
 	public static IExtractor For( Uri url ) => All.FirstOrDefault( e => e.CanHandle( url ) );
