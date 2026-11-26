@@ -61,7 +61,7 @@
 			</div>
 		}
 
-		@if ( Player.Backend is not null && !Player.Backend.Loaded && Player.Backend.Error is null )
+		@if ( Player.Backend is not null && !Player.Backend.Loaded && Player.Backend.Error is null && !Player.IsTransitioning )
 		{
 			<div class="loading"><i>hourglass_top</i> Loading...</div>
 		}
@@ -97,6 +97,7 @@
 			<div class="controls">
 				@if ( Player.CanLocalControl )
 				{
+					<div class="btn prev @AimedClass( "prev" )" onclick="@Previous"><i>skip_previous</i></div>
 					@if ( !Player.IsLive )
 					{
 						<div class="btn back @AimedClass( "back" )" onclick="@SeekBack"><i>replay_10</i></div>
@@ -318,8 +319,7 @@
 
 		if ( VideoSurface.IsValid() )
 		{
-			var backend = Player?.Backend;
-			var tex = backend is not null && backend.HasVideo && !Player.AudioOnly ? backend.Texture : null;
+			var tex = Player is not null && Player.HasDisplayVideo && !Player.AudioOnly ? Player.DisplayTexture : null;
 			VideoSurface.Style.SetBackgroundImage( tex );
 		}
 
@@ -450,11 +450,11 @@
 
 	/// <summary>
 	/// The control under the local player's crosshair, if the controls are showing:
-	/// "back", "playpause", "forward", "next", "stop", "loop", "autoplay" or "progress". Null otherwise.
+	/// "prev", "back", "playpause", "forward", "next", "stop", "loop", "autoplay" or "progress". Null otherwise.
 	/// </summary>
 	public string AimedControl { get; private set; }
 
-	static readonly string[] ControlNames = { "back", "playpause", "forward", "next", "stop", "loop", "autoplay", "progress" };
+	static readonly string[] ControlNames = { "prev", "back", "playpause", "forward", "next", "stop", "loop", "autoplay", "progress" };
 
 	string AimedClass( string name ) => AimedControl == name ? "aimed" : "";
 
@@ -499,6 +499,7 @@
 	/// </summary>
 	public string AimedActionName => AimedControl switch
 	{
+		"prev" => Player?.IsLive == false && (Player.CurrentTime > 3.0f || !Player.HasPrevious) ? "Restart" : "Previous",
 		"back" => $"Back {SeekStep:0}s",
 		"playpause" => Player?.Paused == true ? "Play" : "Pause",
 		"forward" => $"Forward {SeekStep:0}s",
@@ -566,6 +567,7 @@
 
 		switch ( name )
 		{
+			case "prev": Previous(); break;
 			case "back": SeekBack(); break;
 			case "playpause": TogglePause(); break;
 			case "forward": SeekForward(); break;
@@ -661,6 +663,15 @@
 		Player.RequestSeek( Player.CurrentTime + SeekStep );
 	}
 
+	void Previous()
+	{
+		if ( !CanAct() ) return;
+		if ( Player.IsLive && !Player.HasPrevious ) return;
+		var restart = !Player.IsLive && (Player.CurrentTime > 3.0f || !Player.HasPrevious);
+		Flash( "skip_previous", restart ? "Restart" : "Previous" );
+		Player.RequestPrevious();
+	}
+
 	void Next()
 	{
 		if ( !CanAct() ) return;
@@ -725,7 +736,8 @@
 		return HashCode.Combine(
 			HashCode.Combine( Player.PlayId, Player.HasMedia, Player.Title, Player.Paused, Player.Status, Player.LocalNotice, Player.Queue.Count ),
 			HashCode.Combine( (int)Player.CurrentTime, Player.MediaDuration, Player.Backend?.Loaded, Player.Backend?.HasVideo, Player.CanLocalControl, RootClass, Player.AudioOnly ),
-			HashCode.Combine( FlashIcon, flashId, AimedControl, UseAction, CaptionText, Player.Loop, Player.AutoPlayNext )
+			HashCode.Combine( FlashIcon, flashId, AimedControl, UseAction, CaptionText, Player.Loop, Player.AutoPlayNext ),
+			HashCode.Combine( Player.HasPrevious, Player.IsTransitioning, Player.HasDisplayVideo )
 		);
 	}
 }

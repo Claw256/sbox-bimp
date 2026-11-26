@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Threading.Tasks;
 using Bimp.Resolver;
+using Sandbox.Audio;
 
 namespace Bimp;
 
@@ -87,12 +88,10 @@ public sealed class MediaPlayer : Component
 	public const float SpatialVolumeBoost = 1.25f;
 	public const float SpatialDistanceScale = 0.85f;
 
-	// Near-field 2D stereo zone for 3D audio: SoundHandle (LivePcmAudio) blends SpacialBlend smoothly over 250..550u,
-	// while VideoPlayer.Audio / MusicPlayer (which don't expose SpacialBlend) use ListenLocal with hysteresis.
-	const float SpatialBlendStart = 250.0f;
-	const float SpatialBlendSpan = 300.0f;
-	const float NearFieldEnterDistance = 250.0f;
-	const float NearFieldExitDistance = 310.0f;
+	// Smooth 2D-to-3D spatialization blend: pure 2D stereo within 450u of the screen/speaker surface,
+	// smoothly ramping to full 3D binaural over 450..900u via the per-player Mixer.Spatializing.
+	const float SpatialBlendStart = 450.0f;
+	const float SpatialBlendSpan = 450.0f;
 
 	/// <summary> 3D for this player: the player's own setting, unless they've turned 3D audio off (bimp_spatial). </summary>
 	public bool EffectiveSpatial => Spatial && MediaSettings.SpatialAudio;
@@ -165,6 +164,9 @@ public sealed class MediaPlayer : Component
 	[Sync( SyncFlags.FromHost )] public string Status { get; set; }
 
 	[Sync( SyncFlags.FromHost )] public NetList<MediaQueueItem> Queue { get; set; } = new();
+
+	/// <summary> True when the host has at least one previously played item to go back to. </summary>
+	[Sync( SyncFlags.FromHost )] public bool HasPrevious { get; set; }
 
 	/// <summary> Video heights the current media is available in (see <see cref="MediaQueueItem.Qualities"/>). </summary>
 	[Sync( SyncFlags.FromHost )] public string Qualities { get; set; }
@@ -313,6 +315,15 @@ public sealed class MediaPlayer : Component
 	/// </summary>
 	public MediaBackend Backend { get; private set; }
 
+	/// <summary> True when either the active backend or the outgoing crossfade backend has a video frame ready. </summary>
+	public bool HasDisplayVideo => Backend?.HasVideo == true || fadingBackend?.HasVideo == true;
+
+	/// <summary> Video texture to render on screen, holding the outgoing frame during a zero-flash track swap. </summary>
+	public Texture DisplayTexture => Backend?.HasVideo == true ? Backend.Texture : fadingBackend?.Texture;
+
+	/// <summary> True during the brief crossfade window right after a gapless track swap. </summary>
+	public bool IsTransitioning => fadingBackend is not null;
+
 	string backendKey;
 	RealTimeSince sinceCorrection;
 	bool initialSeekPending;
@@ -410,12 +421,14 @@ public sealed class MediaPlayer : Component
 	{
 		DisposeBackend();
 		DisposeNextBackend();
+		DestroyPlayerMixer();
 	}
 
 	protected override void OnDisabled()
 	{
 		DisposeBackend();
 		DisposeNextBackend();
+		DestroyPlayerMixer();
 	}
 
 	protected override void OnUpdate()
@@ -555,6 +568,13 @@ public sealed class MediaPlayer : Component
 	{
 		if ( !CanControl( Rpc.Caller ) ) { Deny( Rpc.Caller, "You don't have permission to control this player." ); return; }
 		PlayNext();
+	}
+
+	[Rpc.Host]
+	public void RequestPrevious()
+	{
+		if ( !CanControl( Rpc.Caller ) ) { Deny( Rpc.Caller, "You don't have permission to control this player." ); return; }
+		PlayPrevious();
 	}
 
 	[Rpc.Host]
@@ -762,9 +782,39 @@ public sealed class MediaPlayer : Component
 		}
 	}
 
-	void StartItem( MediaQueueItem item, bool gapless = false )
+	const int MaxHistory = 50;
+	const float PreviousRestartThreshold = 3.0f;
+	readonly List<MediaQueueItem> history = new();
+	MediaQueueItem currentItem;
+
+	MediaQueueItem CloneForPlayback( MediaQueueItem src ) => new()
 	{
-		startedGapless = gapless;
+		Url = src.Url,
+		PlayUrl = src.PlayUrl,
+		Title = src.Title,
+		Duration = MediaDuration > 0 ? MediaDuration : src.Duration,
+		IsLive = src.IsLive,
+		StartAt = 0,
+		AudioOnly = src.AudioOnly,
+		IsMusic = src.IsMusic,
+		SeekByReload = src.SeekByReload,
+		Lazy = src.Lazy,
+		RequestedBy = src.RequestedBy,
+		Qualities = src.Qualities,
+		AudioTracks = src.AudioTracks,
+		CaptionTracks = src.CaptionTracks,
+	};
+
+	void StartItem( MediaQueueItem item, bool gapless = false, bool recordHistory = true )
+	{
+		if ( recordHistory && HasMedia && currentItem is not null )
+		{
+			if ( history.Count >= MaxHistory ) history.RemoveAt( 0 );
+			history.Add( CloneForPlayback( currentItem ) );
+			HasPrevious = history.Count > 0;
+		}
+
+		currentItem = item;
 		CurrentUrl = item.Url;
 		PlayUrl = item.PlayUrl;
 		Title = item.Title;
@@ -783,6 +833,36 @@ public sealed class MediaPlayer : Component
 		StartTime = Time.NowDouble - (item.IsLive ? 0 : Math.Max( 0, item.StartAt ));
 		Status = null;
 		PlayId++;
+	}
+
+	/// <summary>
+	/// Restart the current item (if past 3s or no history), or go back to the previous item. Host only.
+	/// </summary>
+	public void PlayPrevious()
+	{
+		if ( !IsAuthority || !HasMedia ) return;
+
+		if ( !IsLive && (CurrentTime > PreviousRestartThreshold || history.Count == 0) )
+		{
+			Seek( 0 );
+			return;
+		}
+
+		if ( history.Count > 0 )
+		{
+			resolveToken++;
+			var prev = history[^1];
+			history.RemoveAt( history.Count - 1 );
+
+			if ( currentItem is not null )
+			{
+				if ( Queue.Count >= MaxQueue ) Queue.RemoveAt( Queue.Count - 1 );
+				Queue.Insert( 0, CloneForPlayback( currentItem ) );
+			}
+
+			HasPrevious = history.Count > 0;
+			StartItem( prev, gapless: false, recordHistory: false );
+		}
 	}
 
 	/// <summary>
@@ -815,7 +895,7 @@ public sealed class MediaPlayer : Component
 		if ( !IsAuthority ) return;
 
 		resolveToken++;
-		startedGapless = false;
+		currentItem = null;
 		CurrentUrl = null;
 		PlayUrl = null;
 		Title = null;
@@ -888,7 +968,6 @@ public sealed class MediaPlayer : Component
 
 	string preResolvingUrl;
 	string failedPreResolveUrl;
-	bool startedGapless;
 
 	async Task PreResolveNextAsync( MediaQueueItem entry )
 	{
@@ -934,10 +1013,10 @@ public sealed class MediaPlayer : Component
 		// Known duration - use the clock, works on dedicated servers too
 		if ( MediaDuration > 0 )
 		{
-			var endGrace = hasNext ? (startedGapless ? 0.1 : 1.0) : 1.0;
+			var endGrace = hasNext ? 0.0 : 1.0;
 			if ( elapsed >= MediaDuration + endGrace )
 				ended = true;
-			else if ( hasNext && Backend is not null && backendKey == CurrentKey && Backend.Finished && elapsed >= MediaDuration - 0.5 )
+			else if ( hasNext && Backend is not null && backendKey == CurrentKey && Backend.Finished )
 				ended = true;
 		}
 
@@ -955,7 +1034,6 @@ public sealed class MediaPlayer : Component
 	{
 		if ( Loop )
 		{
-			startedGapless = false;
 			Paused = false;
 			StartTime = Time.NowDouble;
 			PlayId++; // force everyone to reload, the decoder has stopped
@@ -994,7 +1072,41 @@ public sealed class MediaPlayer : Component
 	string nextBackendKey;
 	string failedPreloadKey;
 	int lastPlayId = -1;
-	bool nearField2D;
+
+	MediaBackend fadingBackend;
+	float fadingTimer;
+	const float BackendFadeSeconds = 0.15f;
+
+	Mixer playerMixer;
+	Mixer playerMixerMaster;
+	bool ownsPlayerMixer;
+
+	Mixer EnsurePlayerMixer()
+	{
+		var master = Mixer.Master;
+		if ( master is null ) return null;
+		if ( playerMixer is not null && playerMixerMaster == master ) return playerMixer;
+
+		DestroyPlayerMixer();
+		playerMixerMaster = master;
+		var parent = MediaBackend.GetAudioMixer();
+		if ( parent is null ) return null;
+		var created = MediaBackend.CreatePlayerMixer();
+		playerMixer = created;
+		ownsPlayerMixer = created is not null && created != parent;
+		return playerMixer;
+	}
+
+	void DestroyPlayerMixer()
+	{
+		if ( ownsPlayerMixer && playerMixer is not null )
+		{
+			try { playerMixer.Destroy(); } catch { }
+		}
+		playerMixer = null;
+		playerMixerMaster = null;
+		ownsPlayerMixer = false;
+	}
 
 	void DisposeNextBackend()
 	{
@@ -1003,7 +1115,14 @@ public sealed class MediaPlayer : Component
 		nextBackendKey = null;
 	}
 
-	void UpdateNextPreload()
+	void DisposeFadingBackend()
+	{
+		fadingBackend?.Dispose();
+		fadingBackend = null;
+		fadingTimer = 0;
+	}
+
+	void UpdateNextPreload( Vector3 soundPos, bool spatial, float volume, float distance, Mixer mixer )
 	{
 		if ( !HasMedia || Paused || IsLive || Loop || !AutoPlayNext || MediaDuration <= 0 || Queue.Count == 0 || Backend is null || !Backend.Loaded )
 		{
@@ -1045,8 +1164,13 @@ public sealed class MediaPlayer : Component
 				: MediaBackend.Create( nextUrl, nextAudioOnly, 0, standby: true );
 		}
 
+		// Stage 2 preload: begin silent pre-roll just before track end so frame 0 and audio are ready with zero gap
+		var preRollLead = nextAudioOnly ? 0.35f : Math.Clamp( MathF.Max( 0.50f, Backend.EstimatedStartLatency + 0.15f ), 0.50f, 1.5f );
+		if ( remaining <= preRollLead && !nextBackend.IsPreRolling )
+			nextBackend.BeginPreRoll();
+
 		nextBackend.Present();
-		nextBackend.SetAudio( SoundPositionFor( Sound.Listener.Position ), false, 0, ScaledAudioDistance );
+		nextBackend.SetAudio( soundPos, spatial, volume, distance, mixer );
 
 		if ( nextBackend.Error is not null )
 		{
@@ -1079,11 +1203,12 @@ public sealed class MediaPlayer : Component
 		sinceCorrection = 0;
 		initialSeekPending = false;
 		appliedSeekId = SeekId;
-		lastAppliedPaused = !Paused;
+		lastAppliedPaused = false;
 	}
 
 	void DisposeBackend()
 	{
+		DisposeFadingBackend();
 		Backend?.Dispose();
 		Backend = null;
 		backendKey = null;
@@ -1102,7 +1227,7 @@ public sealed class MediaPlayer : Component
 		sinceCorrection = 0;
 		initialSeekPending = !IsLive; // once loaded, land exactly on the synced time (see CorrectDrift)
 		appliedSeekId = SeekId; // a fresh backend starts at the right time anyway (initial seek)
-		lastAppliedPaused = !Paused; // make sure the new backend gets told the pause state
+		lastAppliedPaused = false; // fresh backends start unpaused; avoid a spurious Resume() on the first frame
 
 		if ( Backend.Error is not null )
 		{
@@ -1126,16 +1251,19 @@ public sealed class MediaPlayer : Component
 
 			if ( canSwap )
 			{
-				DisposeBackend();
+				var wasPreRolled = nextBackend.IsPreRolling;
+				DisposeFadingBackend();
+				fadingBackend = Backend;
+				fadingTimer = fadingBackend is not null ? BackendFadeSeconds : 0;
 				Backend = nextBackend;
 				nextBackend = null;
 				nextBackendKey = null;
 				backendKey = wantKey;
 				Backend.Activate();
 				sinceCorrection = 0;
-				initialSeekPending = true;
+				initialSeekPending = !wasPreRolled;
 				appliedSeekId = SeekId;
-				lastAppliedPaused = !Paused;
+				lastAppliedPaused = Paused;
 				ResetStallTimer();
 			}
 			else
@@ -1155,6 +1283,7 @@ public sealed class MediaPlayer : Component
 		if ( Backend is null )
 		{
 			DisposeNextBackend();
+			DisposeFadingBackend();
 			return;
 		}
 
@@ -1168,37 +1297,43 @@ public sealed class MediaPlayer : Component
 			ShowNotice( Backend.Warning );
 		}
 
+		var mixer = EnsurePlayerMixer();
 		var listenerPos = Sound.Listener.Position;
 		var soundPos = SoundPositionFor( listenerPos );
 		var spatial = EffectiveSpatial;
 		var volume = Volume * MediaSettings.EffectiveVolume;
 		var distance = ScaledAudioDistance;
-		var spacialBlend = 1.0f;
 		if ( spatial )
 		{
 			var dist = listenerPos.Distance( soundPos );
-			spacialBlend = ((dist - SpatialBlendStart) / SpatialBlendSpan).Clamp( 0.0f, 1.0f );
-			if ( nearField2D )
-			{
-				if ( dist > NearFieldExitDistance ) nearField2D = false;
-			}
-			else if ( dist < NearFieldEnterDistance )
-			{
-				nearField2D = true;
-			}
+			var t = ((dist - SpatialBlendStart) / SpatialBlendSpan).Clamp( 0.0f, 1.0f );
+			var smoothBlend = t * t * (3.0f - 2.0f * t);
+			if ( mixer is not null && ownsPlayerMixer )
+				mixer.Spatializing = smoothBlend;
 
-			volume *= SpatialVolumeBoost;
+			volume *= MathX.Lerp( 1.0f, SpatialVolumeBoost, smoothBlend );
 			distance *= SpatialDistanceScale;
 		}
 		else
 		{
-			nearField2D = false;
+			if ( mixer is not null && ownsPlayerMixer )
+				mixer.Spatializing = 0.0f;
+
 			if ( FlatWithDistance )
 				volume *= DistanceFade( listenerPos );
 		}
-		Backend.SetAudio( soundPos, spatial, volume, distance, spacialBlend, nearField2D );
+		Backend.SetAudio( soundPos, spatial, volume, distance, mixer );
 
-		UpdateNextPreload();
+		if ( fadingBackend is not null )
+		{
+			fadingBackend.SetAudio( soundPos, spatial, 0, distance, mixer );
+			fadingBackend.Present();
+			fadingTimer -= Time.Delta;
+			if ( fadingTimer <= 0 )
+				DisposeFadingBackend();
+		}
+
+		UpdateNextPreload( soundPos, spatial, volume, distance, mixer );
 
 		if ( Backend.Error is not null )
 		{
@@ -1393,7 +1528,7 @@ public sealed class MediaPlayer : Component
 #if BIMP_DEV
 				MediaProbe.Note( $"initial landing: drift {drift * 1000:0}ms" );
 #endif
-				var tolerance = SeekByReload ? MergedLandingTolerance : 0.25f;
+				var tolerance = SeekByReload ? MergedLandingTolerance : 0.75f;
 				if ( absDrift > tolerance && (!SeekByReload || canNativeAudioSeek || absDrift < 15.0f) )
 				{
 					// Landed further behind than planned (a slow load): open again, now planned with the real load time,

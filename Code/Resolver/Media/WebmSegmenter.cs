@@ -59,6 +59,12 @@ public sealed class WebmSegmenter : ISegmentFeed, IDisposable
 	const double AudioTailSeconds = 3.0;
 
 	/// <summary>
+	/// On subsequent segments (seq &gt; 0), include 1-2 preceding audio blocks before t0 (in a pre-cluster) so no
+	/// straddling Opus packet is dropped at the boundary and the Opus decoder converges before t0.
+	/// </summary>
+	const double AudioLeadSeconds = 0.04;
+
+	/// <summary>
 	/// A segment's video runs this far into the next one, so its player shows real frames while the next player comes
 	/// up. A new player's clock is in step when it's opened ~50 ms early, but its first frame at 1440p/4K comes 150-520 ms
 	/// after that (measured) - without this the picture held for that long at every swap.
@@ -319,9 +325,10 @@ public sealed class WebmSegmenter : ISegmentFeed, IDisposable
 		var (kEnd, cut, vEnd) = VideoOverlap( video, first, end, t1, last );
 		var vStart = video.ClusterStart( first );
 
-		// the audio clusters covering [t0, t1 + tail)
+		// the audio clusters covering [lead, t1 + tail)
+		var lead = seq > 0 ? Math.Max( 0L, t0 - audio.TimeOf( AudioLeadSeconds ) ) : t0;
 		var tail = t1 == long.MaxValue ? long.MaxValue : t1 + audio.TimeOf( AudioTailSeconds );
-		var ai = audio.IndexAt( t0 );
+		var ai = audio.IndexAt( lead );
 		var aj = tail == long.MaxValue ? audio.Cues.Count : audio.FirstIndexFrom( tail );
 		var aStart = audio.ClusterStart( ai );
 		var aEnd = aj < audio.Cues.Count ? audio.ClusterStart( aj ) : audio.SegmentEnd;
@@ -384,11 +391,18 @@ public sealed class WebmSegmenter : ISegmentFeed, IDisposable
 				var blocks = WebmMux.ParseBlocks( audioBytes, 0, audioLength );
 				if ( blocks.Count > 0 ) firstBlockTime = blocks[0].Time;
 
-				// audio from before the very first video cue goes in front of it
+				// audio from before the first video cue goes in front of it in its own pre-cluster (non-negative
+				// cluster/block timecodes): on first == 0 everything before t0, and on seq > 0 the AudioLeadSeconds
+				// lead-in so no straddling Opus packet is dropped and the decoder converges before t0.
 				byte[] pre = null;
 				if ( first == 0 )
 				{
-					var early = blocks.Where( b => b.Time < t0 ).ToList();
+					var early = blocks.Where( b => b.Time >= 0 && b.Time < t0 ).ToList();
+					if ( early.Count > 0 ) pre = Ebml.Concat( WebmMux.Clusters( early, atrack ).Select( c => c.cluster ) );
+				}
+				else if ( seq > 0 )
+				{
+					var early = blocks.Where( b => b.Time >= lead && b.Time < t0 ).ToList();
 					if ( early.Count > 0 ) pre = Ebml.Concat( WebmMux.Clusters( early, atrack ).Select( c => c.cluster ) );
 				}
 

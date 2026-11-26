@@ -1,4 +1,5 @@
 using Bimp.Resolver.Media;
+using Sandbox.Audio;
 
 namespace Bimp;
 
@@ -27,6 +28,10 @@ public sealed class SegmentPlayer : IDisposable
 		public bool Fading;     // swapped out: silent (its volume ramps down) and closed a moment later
 		public float LastTime;
 		public RealTimeSince SinceOpened;
+		public bool AudioInitialized;
+		public Mixer LastMixer;
+		public bool LastListenLocal;
+		public float LastDistance;
 	}
 
 	readonly ISegmentFeed feed;
@@ -51,6 +56,12 @@ public sealed class SegmentPlayer : IDisposable
 	/// Average time from opening a segment to its first decoded frame (measured as we go).
 	/// </summary>
 	float startLatency;
+
+	/// <summary> Last measured open-to-first-frame latency across players, used to time pre-roll for the next track. </summary>
+	static float recentStartLatency = 0.35f;
+
+	/// <summary> Estimated time (seconds) for a new VideoPlayer to open and produce its first frame. </summary>
+	public float EstimatedStartLatency => startLatency > 0 ? startLatency : recentStartLatency;
 
 	/// <summary>
 	/// How long before the current segment ends to start the next one, so its first frame lands on the boundary -
@@ -112,6 +123,12 @@ public sealed class SegmentPlayer : IDisposable
 	/// </summary>
 	const float FadeSeconds = 0.15f;
 
+	/// <summary>
+	/// Inaudible (-76 dB) volume above Steam Audio's DirectSoundModel.Inaudible threshold (1e-4f), keeping
+	/// CDirectEffect warm on a primed preloading player so the segment swap doesn't dip through SkipSilent.
+	/// </summary>
+	const float PrewarmVolume = 0.00015f;
+
 	Slot fading;
 	RealTimeSince sinceFade;
 
@@ -123,7 +140,7 @@ public sealed class SegmentPlayer : IDisposable
 	bool audioSpatial;
 	float audioVolume = 1;
 	float audioDistance = 2500;
-	bool audioNearField2D;
+	Mixer audioMixer;
 
 	string error;
 	public string Error => error ?? feed.Error;
@@ -173,6 +190,27 @@ public sealed class SegmentPlayer : IDisposable
 	/// </summary>
 	public bool Standby { get; set; }
 
+	/// <summary>
+	/// Silent pre-roll for the next queued track: opens segment 0 without pausing, decodes &amp; holds its first
+	/// non-black frame, and keeps audio silent until <see cref="Activate"/> promotes it onto the screen.
+	/// </summary>
+	public bool PreRoll { get; set; }
+
+	/// <summary>
+	/// Promote a standby or pre-rolling segment player into active on-screen playback.
+	/// </summary>
+	public void Activate()
+	{
+		Standby = false;
+		PreRoll = false;
+		if ( current is not null && current.Preload )
+		{
+			current.Preload = false;
+			ApplyAudio( current );
+			sink.ShowHeld( current.Player );
+		}
+	}
+
 	public SegmentPlayer( ISegmentFeed feed )
 	{
 		this.feed = feed;
@@ -195,9 +233,9 @@ public sealed class SegmentPlayer : IDisposable
 			if ( Standby ) return;
 			var first = feed.IsLive ? LiveJoinSegment() : feed.TryGet( 0 );
 			if ( first is null ) return;
-			if ( !feed.IsLive && !paused && SyncedTime is { } now && first.StreamStart + first.Start - now > StartLead ) return;
-			current = Open( first );
-			if ( paused ) current.Player?.Pause();
+			if ( !PreRoll && !feed.IsLive && !paused && SyncedTime is { } now && first.StreamStart + first.Start - now > StartLead ) return;
+			current = Open( first, preload: PreRoll );
+			if ( paused && !PreRoll ) current.Player?.Pause();
 		}
 
 		// Live and fell far behind? Jump to the live edge.
@@ -212,11 +250,16 @@ public sealed class SegmentPlayer : IDisposable
 		TimedPresent( current, "current" );
 
 		// the first segment's own start seeds the start latency, so the first swap isn't late on a slow (4K) decoder
-		if ( startLatency <= 0 && !current.Primed && current.FirstFrame )
+		if ( !current.Primed && current.FirstFrame )
 		{
 			current.Primed = true;
-			startLatency = (float)current.SinceOpened;
+			var latency = (float)current.SinceOpened;
+			if ( startLatency <= 0 ) startLatency = latency;
+			recentStartLatency = Math.Clamp( recentStartLatency * 0.7f + latency * 0.3f, 0.1f, 2.0f );
+			if ( current.Preload ) ApplyAudio( current );
 		}
+
+		if ( PreRoll ) return;
 
 		// the swapped-out player finishes its fade, then goes
 		if ( fading is not null )
@@ -249,6 +292,8 @@ public sealed class SegmentPlayer : IDisposable
 				next.Primed = true;
 				var latency = (float)next.SinceOpened;
 				startLatency = startLatency <= 0 ? latency : startLatency * 0.7f + latency * 0.3f;
+				recentStartLatency = Math.Clamp( recentStartLatency * 0.7f + latency * 0.3f, 0.1f, 2.0f );
+				ApplyAudio( next );
 #if BIMP_DEV
 				MediaProbe.Note( $"seg {next.Segment.Seq} first frame {latency * 1000:0}ms after opening (avg {startLatency * 1000:0}ms), current at {p?.PlaybackTime:0.000}/{seg.End:0.000}" );
 #endif
@@ -452,13 +497,13 @@ public sealed class SegmentPlayer : IDisposable
 		Finished = false;
 	}
 
-	public void SetAudio( Vector3 position, bool spatial, float volume, float distance, bool nearField2D = false )
+	public void SetAudio( Vector3 position, bool spatial, float volume, float distance, Mixer mixer = null )
 	{
 		audioPosition = position;
 		audioSpatial = spatial;
 		audioVolume = volume;
 		audioDistance = distance;
-		audioNearField2D = nearField2D;
+		audioMixer = mixer;
 		ApplyAudio( current );
 		ApplyAudio( next );
 	}
@@ -467,14 +512,26 @@ public sealed class SegmentPlayer : IDisposable
 	{
 		if ( slot?.Player is null ) return;
 		var a = slot.Player.Audio;
-		var effectiveSpatial = audioSpatial && !audioNearField2D;
-		a.TargetMixer = MediaBackend.GetAudioMixer();
-		a.ListenLocal = !effectiveSpatial;
-		a.Position = effectiveSpatial ? audioPosition : Vector3.Forward * 64.0f;
-		var vol = audioSpatial && audioNearField2D ? audioVolume / MediaPlayer.SpatialVolumeBoost : audioVolume;
-		a.Volume = slot.Preload || slot.Fading ? 0 : vol;
-		a.Distance = audioDistance;
-		a.Falloff = MediaPlayer.AudioFalloff;
+		var mixer = audioMixer ?? MediaBackend.GetAudioMixer();
+		var listenLocal = !audioSpatial;
+		if ( !slot.AudioInitialized )
+		{
+			slot.AudioInitialized = true;
+			a.TargetMixer = slot.LastMixer = mixer;
+			a.ListenLocal = slot.LastListenLocal = listenLocal;
+			a.Distance = slot.LastDistance = audioDistance;
+			a.Falloff = MediaPlayer.AudioFalloff;
+		}
+		else
+		{
+			if ( slot.LastMixer != mixer ) a.TargetMixer = slot.LastMixer = mixer;
+			if ( slot.LastListenLocal != listenLocal ) a.ListenLocal = slot.LastListenLocal = listenLocal;
+			if ( MathF.Abs( slot.LastDistance - audioDistance ) > 0.01f ) a.Distance = slot.LastDistance = audioDistance;
+		}
+		a.Position = audioSpatial ? audioPosition : Vector3.Forward * 64.0f;
+		a.Volume = slot.Fading ? 0
+			: slot.Preload ? (slot.Primed ? MathF.Min( PrewarmVolume, audioVolume ) : 0)
+			: audioVolume;
 	}
 
 	public void Dispose()

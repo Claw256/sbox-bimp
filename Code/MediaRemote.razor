@@ -62,6 +62,7 @@
 			@if ( Target.CanLocalControl && Target.HasMedia )
 			{
 				<div class="transport">
+					<div class="btn nav" onclick="@Target.RequestPrevious" tooltip="Previous"><i>skip_previous</i></div>
 					@if ( !Target.IsLive )
 					{
 						<div class="btn nav" onclick="@( () => Target.RequestSeek( Target.CurrentTime - 10 ) )"><i>replay_10</i></div>

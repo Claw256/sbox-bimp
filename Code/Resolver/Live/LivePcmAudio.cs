@@ -1,3 +1,5 @@
+using Sandbox.Audio;
+
 namespace Bimp.Resolver.Live;
 
 /// <summary>
@@ -55,7 +57,13 @@ public sealed class LivePcmAudio : IDisposable
 	bool spatial;
 	float volume = 1;
 	float distance = 2500;
-	float spacialBlend = 1;
+	Mixer targetMixer;
+
+	bool handleAudioInit;
+	Mixer lastMixer;
+	bool lastListenLocal;
+	float lastDistance;
+	float lastSpacialBlend;
 
 	public int SampleRate => sampleRate;
 
@@ -69,10 +77,10 @@ public sealed class LivePcmAudio : IDisposable
 
 	/// <summary>
 	/// <see cref="SoundStream.QueuedSampleCount"/> and <see cref="SoundStream.LatencySamplesCount"/> count the mixer's
-	/// samples, not ours (measured: 8 kHz audio queued ~5.5 counts per sample written). Taking them as ours made the
-	/// queue look 5.5x longer than it was, so audio piled up seconds deep and played ~0.3 s late, drifting.
+	/// samples, not ours (48 kHz on Windows audio devices). Taking them as ours made the queue look several times
+	/// longer than it was, so audio piled up seconds deep and played late, drifting.
 	/// </summary>
-	const double MixerRate = 44100;
+	const double MixerRate = 48000;
 
 	/// <summary> Most audio (seconds) handed to the stream ahead of time. </summary>
 	const double MaxQueued = 0.3;
@@ -107,6 +115,7 @@ public sealed class LivePcmAudio : IDisposable
 		{
 			stream = new SoundStream( sampleRate, channels );
 			handle = stream.Play( volume );
+			handleAudioInit = false;
 			Apply();
 		}
 
@@ -139,26 +148,42 @@ public sealed class LivePcmAudio : IDisposable
 			Offset = writtenUntil - (stream.QueuedSampleCount + stream.LatencySamplesCount) / MixerRate - videoTime;
 	}
 
-	public void SetAudio( Vector3 pos, bool isSpatial, float vol, float dist, float blend = 1.0f )
+	public void SetAudio( Vector3 pos, bool isSpatial, float vol, float dist, Mixer mixer = null )
 	{
 		position = pos;
 		spatial = isSpatial;
 		volume = vol;
 		distance = dist;
-		spacialBlend = blend;
+		targetMixer = mixer;
 		Apply();
 	}
 
 	void Apply()
 	{
 		if ( !handle.IsValid() ) return;
-		handle.TargetMixer = MediaBackend.GetAudioMixer();
-		handle.ListenLocal = !spatial;
+		var mixer = targetMixer ?? MediaBackend.GetAudioMixer();
+		var listenLocal = !spatial;
+		var blend = spatial ? 1.0f : 0.0f;
+
+		if ( !handleAudioInit )
+		{
+			handleAudioInit = true;
+			handle.TargetMixer = lastMixer = mixer;
+			handle.ListenLocal = lastListenLocal = listenLocal;
+			handle.Distance = lastDistance = distance;
+			handle.Falloff = MediaPlayer.AudioFalloff;
+			handle.SpacialBlend = lastSpacialBlend = blend;
+		}
+		else
+		{
+			if ( lastMixer != mixer ) handle.TargetMixer = lastMixer = mixer;
+			if ( lastListenLocal != listenLocal ) handle.ListenLocal = lastListenLocal = listenLocal;
+			if ( MathF.Abs( lastDistance - distance ) > 0.01f ) handle.Distance = lastDistance = distance;
+			if ( MathF.Abs( lastSpacialBlend - blend ) > 0.001f ) handle.SpacialBlend = lastSpacialBlend = blend;
+		}
+
 		handle.Position = spatial ? position : Vector3.Forward * 64.0f;
 		handle.Volume = volume;
-		handle.Distance = distance;
-		handle.Falloff = MediaPlayer.AudioFalloff;
-		handle.SpacialBlend = spatial ? spacialBlend : 0.0f;
 	}
 
 	public void Dispose()
